@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/ffi/environment/src/main.rt",
+  "rootCause": "The runtime recorded the list of variables that `main` is given, and macOS gives it the one that the process began with, so a program did not see what C constructors had changed",
+  "class": "stale-environment",
+  "component": "runtime/start.c",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "runtime/test/start.c::inputs",
+  "severity": 2,
+  "state": "closed"
+}

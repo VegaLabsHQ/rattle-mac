@@ -1,0 +1,25 @@
+{
+  "format": 1,
+  "program": "mac_probe",
+  "target": "aarch64-macos",
+  "minimumSystem": "14.4",
+  "crates": [
+    {
+      "name": "mac_probe",
+      "root": "src/main.rs",
+      "dependencies": ["core", "std"],
+      "edition": 2024,
+      "features": [],
+      "env": {},
+      "debugAssertions": true,
+      "library": false
+    }
+  ],
+  "link": {
+    "c": ["echo.c"],
+    "frameworks": ["AppKit", "AudioToolbox", "Metal", "QuartzCore"],
+    "archives": [],
+    "bundle": { "name": "Mac Probe", "identifier": "com.vegalabs.mac-probe", "info": { "NSHighResolutionCapable": true } }
+  },
+  "axioms": []
+}

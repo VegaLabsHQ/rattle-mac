@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/library/io/extensions.rt",
+  "rootCause": "The test expects Linux's device number of /dev/null, and macOS has another",
+  "class": "linux-expectation",
+  "component": "judge/suite/exceptions.json",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "judge/suite/twins/BUILD.bazel::extensions",
+  "severity": 3,
+  "state": "closed"
+}

@@ -1,0 +1,7 @@
+/build/
+/target/
+/.claude/worktrees/
+/judge/results/
+# What `vrc` builds beside a manifest
+/judge/sample/*/build/
+/probes/**/build/

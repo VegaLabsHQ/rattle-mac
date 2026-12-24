@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "program": "edited_crate",
+  "target": "aarch64-macos",
+  "minimumSystem": "14.4",
+  "crates": [
+    { "name": "edited_crate", "root": "src/lib.rs", "dependencies": ["core", "std"], "edition": 2024, "features": [], "env": {}, "debugAssertions": true, "library": true }
+  ],
+  "link": { "c": [], "frameworks": [], "archives": [], "bundle": null },
+  "axioms": []
+}

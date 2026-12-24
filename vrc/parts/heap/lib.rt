@@ -1,0 +1,48 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified by VegaLabs from `rattle/library/heap/src/lib.rt` of the official source (ORIGINS.md).
+
+//! Takes the place of the library's crate `heap` in a program that checks its own memory. Each block comes from C's `malloc`,
+//! which a sanitizer replaces with its own. So it knows where a block ends, and which thread has freed it.
+//!
+//! Other crates were compiled with the interface of the official crate, `library/heap`. So the public items here are the same.
+
+#![total]
+
+mod alloc;
+
+pub use alloc::{Heap, has_kept, release_kept};
+
+use core::alloc::Allocator;
+use os::thread_local;
+
+#[inline(always)]
+pub fn allocate(size: usize, align: usize) -> *mut u8 {
+    match Heap.allocate(size, align) {
+        Ok(block) => block,
+        Err(_) => 0 as *mut u8,
+    }
+}
+
+#[inline(always)]
+pub unsafe fn deallocate<level l>(start: *mut u8, size: usize, align: usize)
+    logic l
+{
+    unsafe { Heap.deallocate(start, size, align) }
+}
+
+/// `free` keeps nothing for this thread.
+pub fn trim<level l>()
+    logic l
+{}
+
+#[non_exhaustive]
+pub struct Ending;
+
+impl Drop for Ending {
+    fn drop(&mut self) {}
+}
+
+/// Nothing sets it, since no thread has a heap of its own to end.
+#[thread_local]
+pub static ENDING: thread_local::ThreadLocal<Ending>;

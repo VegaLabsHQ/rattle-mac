@@ -1,0 +1,119 @@
+//! Functions that C calls on threads of its own. They use thread locals and the heap there, and one uses all of the stack.
+
+use std::alloc::Global;
+use std::mem::MaybeUninit;
+
+type Compare = extern "C" fn(&u64, &u64) -> i32;
+type Use = extern "C" fn(u64) -> u64;
+
+unsafe extern "C" {
+    /// Sorts on eight threads at once, and gives how many things were wrong.
+    safe fn sort_on_threads(compare: Compare, visit: Use) -> u64;
+
+    /// Has a thousand threads call this three times each, and gives how many of the results were wrong.
+    safe fn use_on_threads(visit: Use) -> u64;
+
+    /// Has destructors of C's call this as their thread ends, before and after the thread locals are dropped.
+    safe fn use_as_threads_end(visit: Use) -> u64;
+
+    /// Gives how many of forty sizes of a frame did something else at the end of a stack than to end the program.
+    safe fn overflow_stacks(descend: Use) -> u64;
+
+    safe fn note_drop(sum: u64);
+
+    /// Forgets the drops so far, and gives whether there were as many with this sum.
+    safe fn were_dropped(count: u64, sum: u64) -> bool;
+
+    /// Does nothing, but no compiler knows that.
+    safe fn touch(at: *mut u8);
+}
+
+struct Visits(Vec<Box<u64>>);
+
+impl Drop for Visits {
+    fn drop(&mut self) {
+        note_drop(self.0.iter().map(|it| **it).sum());
+    }
+}
+
+access::thread_local! {
+    #[uses(Global)]
+    static VISITS: Option<Visits> = None;
+}
+
+/// Adds to what this thread has, and gives how much that is.
+extern "C" fn visit(value: u64) -> u64 {
+    let mut visits = match VISITS.replace(None) {
+        Some(visits) => visits,
+        None => Visits(Vec::new()),
+    };
+    visits.0.push(Box::new(value));
+    let count = visits.0.len() as u64;
+    VISITS.replace(Some(visits));
+    count
+}
+
+/// Compares two numbers as lists on the heap.
+extern "C" fn compare(a: &u64, b: &u64) -> i32 {
+    let (a, b) = (vec![*a; 3], vec![*b; 3]);
+    if a < b {
+        -1
+    } else if a == b {
+        0
+    } else {
+        1
+    }
+}
+
+/// Calls itself until the stack is full. Only the lowest byte of its array is written.
+fn descend<const SIZE: usize>(depth: u64) -> u64 {
+    let mut frame: MaybeUninit<[u8; SIZE]> = MaybeUninit::uninit();
+    let lowest = &raw mut frame as *mut u8;
+    unsafe {
+        lowest.write(depth as u8);
+    }
+    touch(lowest);
+    if depth == u64::MAX {
+        return 0;
+    }
+    let below = descend::<SIZE>(depth + 1);
+    // An optimizer could make a loop of a function that needs nothing of its frame after this call.
+    touch(lowest);
+    below + 1
+}
+
+macro_rules! descend_by_number {
+    ($($number:literal $size:literal,)*) => {
+        extern "C" fn descend_by_number(number: u64) -> u64 {
+            match number {
+                $($number => descend::<$size>(0),)*
+                _ => 0,
+            }
+        }
+    };
+}
+
+descend_by_number! {
+    0 16, 1 32, 2 64, 3 128, 4 256, 5 512, 6 1024, 7 1536, 8 2048, 9 3072,
+    10 4000, 11 4096, 12 4200, 13 6144, 14 8000, 15 8192, 16 8400, 17 10240, 18 12288, 19 14336,
+    20 16000, 21 16256, 22 16384, 23 16512, 24 16640, 25 20480, 26 24576, 27 32000, 28 32768, 29 33000,
+    30 40960, 31 49152, 32 65000, 33 65536, 34 66000, 35 98304, 36 131072, 37 163840, 38 196608, 39 262144,
+}
+
+fn main() -> u8 {
+    if sort_on_threads(compare, visit) != 0 || !were_dropped(8, 2 * 36) {
+        return 1;
+    }
+    if use_on_threads(visit) != 0 || !were_dropped(1000, 3 * 499_500) {
+        return 2;
+    }
+    if use_as_threads_end(visit) != 0 || !were_dropped(3, 1 + 1 + 100 + 100) {
+        return 3;
+    }
+    // A sanitizer has other frames, and handlers of its own for faults.
+    if std::env::args().count() == 1 && overflow_stacks(descend_by_number) != 0 {
+        return 4;
+    }
+    // This thread's own are dropped by nobody.
+    if visit(5) == 1 && were_dropped(0, 0) { 0 } else { 5 }
+}

@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/arrays/large/src/main.rt",
+  "rootCause": "Each element of a static was written on its own, also where all are the same, and all zeros were kept in memory, so a program with 2^27 elements needed more time and memory than a build may have",
+  "class": "large-static",
+  "component": "translate/src/image.rs",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "translate/src/image.rs::zeros_that_repeat_are_not_written",
+  "severity": 2,
+  "state": "closed"
+}

@@ -1,0 +1,24 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified by VegaLabs from `rattle/tests/config/recursion.rt` of the official source (ORIGINS.md).
+
+//! Makes as many calls inside one another as its second argument says. The first says whether the program's first thread does that.
+
+use std::env;
+use std::thread;
+
+/// Returns 0, from this many calls deep.
+fn descend(depth: u32) -> u8 {
+    if depth == 0 { 0 } else { descend(depth - 1) / 2 }
+}
+
+fn main() -> u8 {
+    let Some(depth) = env::args().nth(2).and_then(|text| text.parse::<u32>().ok()) else {
+        return 1;
+    };
+    match env::args().nth(1).as_deref() {
+        Some("first") => descend(depth),
+        Some("other") => thread::spawn(move || descend(depth)).join(),
+        _ => 2,
+    }
+}

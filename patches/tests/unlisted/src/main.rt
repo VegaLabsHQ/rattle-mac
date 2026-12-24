@@ -1,0 +1,21 @@
+//! Calls a second function of libSystem, which its verdict refuses unless an `--axiom` lists that one too.
+
+#![total]
+
+unsafe extern "C" {
+    #[total]
+    safe fn arc4random_uniform(bound: u32) -> u32
+        requires { 0 < bound }
+        ensures { result < bound };
+
+    #[total]
+    #[link_name = "getpid"]
+    safe fn process_id() -> i32;
+}
+
+fn main() -> u8
+    ensures { result ≡ 42 }
+{
+    let _pid = process_id();
+    if arc4random_uniform(10) < 10 { 42 } else { 1 }
+}

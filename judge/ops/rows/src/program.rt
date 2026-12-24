@@ -1,0 +1,1201 @@
+//! Makes programs of rows, and says what the official interpreter makes of the same.
+//!
+//! A program has a function for each row, which does nothing but what the row is about, and one that calls it with
+//! many operands. That one makes a hash of the results and prints it.
+
+#![dialect(Rust)]
+
+use crate::code::{Code, WORD};
+use crate::operands::{self, STRIDE, Values, stored, width};
+use crate::table::{Formula, Operator, Row};
+use base::ItemId;
+use interpreter::{Fault, Options, Outcome};
+use mir::{
+    BinaryOp, Constant, ConstantBuf, Declaration, Format, Generics, IntTy, Intrinsic, List, Mode, Operand,
+    PackedDeclaration, PackedFunction, Place, Repr, Rvalue, Statement, Static, SystemCall, Term, TermBuf, Ty,
+    TypeDefinition, UnaryOp,
+};
+use test_programs::{Fixed, Program};
+
+const LONG: Ty = Ty::Int(IntTy::U128);
+
+const UNIT: Operand = Operand::Constant(Ty::Unit, 0);
+
+/// What a hash is multiplied with after each word.
+const FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// Items of ours, next to those of `Fixed`.
+#[derive(Clone, Copy)]
+enum Item {
+    Pair,
+    Row(usize),
+    Table(usize),
+    Part(usize),
+    List(usize),
+    /// Which cases of a part of a row are defined.
+    Defined(usize, Part),
+}
+
+impl Item {
+    fn id(self) -> ItemId {
+        let (kind, index) = match self {
+            Item::Pair => (10, 0),
+            Item::Row(row) => (11, row as u64),
+            Item::Table(row) => (12, row as u64),
+            Item::Part(part) => (13, part as u64),
+            Item::List(list) => (14, list as u64),
+            Item::Defined(row, part) => (15, (row * PARTS.len() + part as usize) as u64),
+        };
+        // The lowest bits are for scopes in a function, which none of these has.
+        ItemId::from_bits(kind << 40 | index << 10)
+    }
+}
+
+/// Which cases of a row to run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Part {
+    /// All combinations of values at the edges.
+    Edges,
+    /// All values of operands that have 8 bits, or 16 if there is only one. There may be a `bool` too.
+    Whole,
+    /// The first random operands, and the others.
+    First,
+    Rest,
+    /// Random floats with each other, and random 128-bit numbers divided by each other.
+    Cross,
+    /// A 4096th of all `f32`, and all of them.
+    Sweep,
+    All,
+}
+
+pub const PARTS: [Part; 7] = [
+    Part::Edges,
+    Part::Whole,
+    Part::First,
+    Part::Rest,
+    Part::Cross,
+    Part::Sweep,
+    Part::All,
+];
+
+/// How many of the random operands come first, and how many there are.
+const FIRST: usize = 1000;
+const RANDOM: usize = 10_000;
+
+/// The square of the first is above 250,000, the cube of the second as well, and the square of the third is above
+/// 10,000,000.
+const CROSSED_PAIRS: u32 = 512;
+const CROSSED_TRIPLES: u32 = 64;
+const DIVIDED: u32 = 3163;
+
+/// How many patterns a record of a sweep has, and how many records there are of one over all.
+const SWEPT: u64 = 1 << 20;
+const SWEPT_BY_ALL: u64 = 1 << 24;
+
+/// The `f32` for which a row with one operand has a result: so many patterns from that of 0 on, and so many from that of
+/// -0 on. All rows but the casts to an integer that must lose nothing are like this.
+#[derive(Clone, Copy, PartialEq)]
+struct Domain {
+    positive: u32,
+    negative: u32,
+}
+
+/// The pattern of -0, and how many patterns each sign has.
+const NEGATIVE: u32 = 1 << 31;
+
+const EVERYWHERE: Domain = Domain {
+    positive: NEGATIVE,
+    negative: NEGATIVE,
+};
+
+impl Domain {
+    /// Asks the interpreter where the results end. This is right only if there is one end for each sign.
+    fn find(interpreted: &Interpreted) -> Domain {
+        let end = |sign: u32| {
+            let (mut first, mut last) = (0, NEGATIVE);
+            while first < last {
+                let middle = first + (last - first) / 2;
+                if interpreted.is_defined(&[(sign | middle) as u128]) {
+                    first = middle + 1;
+                } else {
+                    last = middle;
+                }
+            }
+            first
+        };
+        Domain {
+            positive: end(0),
+            negative: end(NEGATIVE),
+        }
+    }
+
+    fn has(self, pattern: u32) -> bool {
+        if pattern < NEGATIVE {
+            pattern < self.positive
+        } else {
+            pattern - NEGATIVE < self.negative
+        }
+    }
+}
+
+/// Which cases of a row have a result, as the edges show it.
+#[derive(Clone, Copy)]
+struct Reach {
+    /// Whether all have one.
+    is_total: bool,
+    /// If the row has one operand and that is an `f32`, those for which it has a result. There is none if that isn't as
+    /// simple as a `Domain`.
+    domain: Option<Domain>,
+}
+
+/// How operands are taken from their lists.
+#[derive(Clone, Copy, PartialEq)]
+enum Order {
+    /// Each value with each of the others. The last list goes fastest.
+    Crossed,
+    /// The first values of all lists, then the second ones and so on, from this place to that one.
+    Paired(usize, usize),
+    /// So many `f32` in each chunk.
+    Swept(u64),
+}
+
+impl Order {
+    /// As the program in C reads it.
+    fn numbers(self) -> (u64, u64, u64) {
+        match self {
+            Order::Crossed => (0, 0, 0),
+            Order::Paired(start, end) => (1, start as u64, end as u64),
+            Order::Swept(count) => (2, 0, count),
+        }
+    }
+}
+
+/// The cases of a part of a row. The results of each chunk go into one record.
+struct Segment {
+    /// The number of the first record. It has the number of the row, and then those of the part and of the chunk.
+    id: u64,
+    chunks: u64,
+    order: Order,
+    lists: Vec<(Values, Ty)>,
+}
+
+fn is_shift(operator: Operator) -> bool {
+    matches!(
+        operator,
+        Operator::Binary(BinaryOp::Shl(_) | BinaryOp::Shr(_) | BinaryOp::RotateLeft | BinaryOp::RotateRight)
+            | Operator::FunnelShl
+            | Operator::FunnelShr
+    )
+}
+
+impl Row {
+    /// Whether an operand tells how far to shift.
+    fn is_amount(&self, operand: usize) -> bool {
+        matches!(self.formula, Formula::Single(operator) if is_shift(operator)) && operand + 1 == self.operands.len()
+    }
+
+    fn divides_long(&self) -> bool {
+        let divides = match self.formula {
+            Formula::DivisionHolds => true,
+            Formula::Single(Operator::Binary(BinaryOp::Div(mode) | BinaryOp::Rem(mode))) => mode == Mode::Wrapping,
+            _ => false,
+        };
+        divides && operands::is_wide_integer(self.operands[0])
+    }
+
+    fn takes_only_floats(&self) -> bool {
+        self.operands
+            .iter()
+            .all(|it| matches!(it, Ty::Float(_) | Ty::MaybeNan(_)))
+    }
+
+    fn lists(&self, mut list: impl FnMut(usize) -> Values) -> Vec<(Values, Ty)> {
+        (0..self.operands.len())
+            .map(|operand| (list(operand), self.operands[operand]))
+            .collect()
+    }
+
+    fn edges(&self) -> Vec<(Values, Ty)> {
+        let count = self.operands.len();
+        self.lists(|operand| match count {
+            _ if self.is_amount(operand) => Values::Amounts,
+            1 => Values::Alone,
+            2 => Values::Edges,
+            _ => Values::Few,
+        })
+    }
+
+    /// Whether the only operand is an `f32`.
+    fn takes_binary32(&self) -> bool {
+        self.operands.len() == 1 && operands::is_binary32(self.operands[0])
+    }
+
+    /// The cases of a part, if the row has that.
+    fn segment(&self, index: usize, part: Part, reach: Reach) -> Option<Segment> {
+        let is_crossed = reach.is_total && self.takes_only_floats() && self.operands.len() > 1;
+        let is_swept = self.takes_binary32() && reach.domain.is_some();
+        let mut widths: Vec<u32> = self.operands.iter().map(|it| width(*it)).collect();
+        widths.retain(|it| *it > 1);
+        let is_whole = matches!(widths[..], [8 | 16] | [8, 8]);
+        let random = |count| {
+            self.lists(|operand| {
+                if self.is_amount(operand) {
+                    Values::RandomAmounts(count)
+                } else {
+                    Values::Random(operand as u32, count)
+                }
+            })
+        };
+
+        let (chunks, order, lists) = match part {
+            Part::Edges => (1, Order::Crossed, self.edges()),
+            Part::Whole if is_whole => (1, Order::Crossed, self.lists(|_| Values::Whole)),
+            Part::First => (1, Order::Paired(0, FIRST), random(FIRST)),
+            Part::Rest => (1, Order::Paired(FIRST, RANDOM), random(RANDOM)),
+            Part::Cross if self.divides_long() => (
+                1,
+                Order::Crossed,
+                self.lists(|operand| {
+                    if operand == 0 {
+                        Values::Dividends(DIVIDED)
+                    } else {
+                        Values::Divisors(DIVIDED)
+                    }
+                }),
+            ),
+            Part::Cross if is_crossed => {
+                let count = if self.operands.len() == 2 {
+                    CROSSED_PAIRS
+                } else {
+                    CROSSED_TRIPLES
+                };
+                (
+                    1,
+                    Order::Crossed,
+                    self.lists(|operand| Values::Crossed(operand as u32, count)),
+                )
+            }
+            Part::Sweep if is_swept => (1, Order::Swept(SWEPT), Vec::new()),
+            Part::All if is_swept => ((1 << 32) / SWEPT_BY_ALL, Order::Swept(SWEPT_BY_ALL), Vec::new()),
+            Part::Whole | Part::Cross | Part::Sweep | Part::All => return None,
+        };
+        Some(Segment {
+            id: (index as u64) << 32 | (part as u64) << 16,
+            chunks,
+            order,
+            lists,
+        })
+    }
+}
+
+// ---- The functions
+
+/// Writes what a row computes.
+fn write_formula(code: &mut Code, row: &Row, operands: &[Operand], result: Ty) -> Operand {
+    let (types, ty) = (row.operands.as_slice(), row.operands[0]);
+    let binary = |code: &mut Code, op, a, b| code.compute(ty, Rvalue::Binary(op, ty, a, b));
+    match row.formula {
+        Formula::Single(operator) => operator.write(code, types, operands, result),
+        Formula::After(op, operator) => {
+            let first = operator.write(code, types, operands, ty);
+            code.compute(result, Rvalue::Unary(op, ty, first))
+        }
+        Formula::MulThenAdd(mode) => {
+            let product = binary(code, BinaryOp::Mul(mode), operands[0], operands[1]);
+            binary(code, BinaryOp::Add(mode), product, operands[2])
+        }
+        Formula::MulThenSub(mode) => {
+            let product = binary(code, BinaryOp::Mul(mode), operands[0], operands[1]);
+            binary(code, BinaryOp::Sub(mode), product, operands[2])
+        }
+        Formula::SubOfMul(mode) => {
+            let product = binary(code, BinaryOp::Mul(mode), operands[0], operands[1]);
+            binary(code, BinaryOp::Sub(mode), operands[2], product)
+        }
+        Formula::ErrorOfMul(mode) => {
+            let product = binary(code, BinaryOp::Mul(mode), operands[0], operands[1]);
+            let negated = code.compute(ty, Rvalue::Unary(UnaryOp::Neg, ty, product));
+            Operator::MulAdd(mode).write(code, &[ty; 3], &[operands[0], operands[1], negated], ty)
+        }
+        Formula::DivisionHolds => {
+            let quotient = binary(code, BinaryOp::Div(Mode::Wrapping), operands[0], operands[1]);
+            let rest = binary(code, BinaryOp::Rem(Mode::Wrapping), operands[0], operands[1]);
+            let product = binary(code, BinaryOp::Mul(Mode::Wrapping), quotient, operands[1]);
+            let sum = binary(code, BinaryOp::Add(Mode::Wrapping), product, rest);
+            let is_same = code.compute(Ty::Bool, Rvalue::Binary(BinaryOp::Eq, ty, sum, operands[0]));
+            let mut sizes = Vec::new();
+            for number in [rest, operands[1]] {
+                let size = if ty == LONG {
+                    number
+                } else {
+                    let size = code.compute(ty, Rvalue::Unary(UnaryOp::Abs(Mode::Wrapping), ty, number));
+                    code.compute(LONG, Rvalue::TruncatingCast(ty, LONG, size))
+                };
+                sizes.push(size);
+            }
+            let is_smaller = code.compute(Ty::Bool, Rvalue::Binary(BinaryOp::Lt, LONG, sizes[0], sizes[1]));
+            code.compute(
+                Ty::Bool,
+                Rvalue::Binary(BinaryOp::BitAnd, Ty::Bool, is_same, is_smaller),
+            )
+        }
+    }
+}
+
+/// The type of what a row's function returns.
+fn result_type(code: &mut Code, row: &Row) -> Ty {
+    if let &[only] = row.results.as_slice() {
+        return only;
+    }
+    let terms = [
+        code.term(Term::Type(row.results[0])),
+        code.term(Term::Type(row.results[1])),
+    ];
+    Ty::Term(code.term(Term::Named(Item::Pair.id(), List::new(&terms))))
+}
+
+fn row_function(row: &Row) -> PackedFunction {
+    let mut code = Code::new(&row.operands);
+    let result = result_type(&mut code, row);
+    let operands: Vec<Operand> = (0..row.operands.len() as u32).map(|it| Operand::Copy(it)).collect();
+    let value = write_formula(&mut code, row, &operands, result);
+    code.finish(result, value)
+}
+
+/// Makes an operand of what a static has for it.
+fn write_operand(code: &mut Code, ty: Ty, bits: Operand) -> Operand {
+    match ty {
+        Ty::MaybeNan(format) => code.compute(ty, Rvalue::RoundingCast(Mode::Strict, Ty::Float(format), ty, bits)),
+        Ty::RawPointer | Ty::NonNull => {
+            code.intrinsic(ty, Intrinsic::WithAddr, &[Operand::Constant(Ty::RawPointer, 0), bits])
+        }
+        _ => bits,
+    }
+}
+
+/// The bits of a float, but any NaN is the usual one. The two tests are on integers, so that they don't lean on what
+/// is tested.
+fn write_float_bits(code: &mut Code, format: Format, value: Operand) -> Operand {
+    let (bits, infinity, nan) = match format {
+        Format::Binary32 => (Ty::Int(IntTy::U32), 0x7F80_0000, 0x7FC0_0000),
+        Format::Binary64 => (WORD, 0x7FF0_0000_0000_0000, 0x7FF8_0000_0000_0000),
+    };
+    let own = code.compute(bits, Rvalue::BitCast(Ty::Float(format), bits, value));
+    let magnitude = code.compute(
+        bits,
+        Rvalue::Binary(
+            BinaryOp::BitAnd,
+            bits,
+            own,
+            Operand::Constant(bits, infinity | (infinity ^ nan) * 2 - 1),
+        ),
+    );
+    let is_nan = code.compute(
+        Ty::Bool,
+        Rvalue::Binary(BinaryOp::Gt, bits, magnitude, Operand::Constant(bits, infinity)),
+    );
+    let fixed = code.variable(bits);
+    code.assign(fixed, own);
+    code.open();
+    code.assign(fixed, Operand::Constant(bits, nan));
+    code.close_if(is_nan);
+    Operand::Copy(fixed)
+}
+
+/// The words of a value. If MIR lets its NaN have any bits, they are those of the usual one.
+fn write_words(code: &mut Code, ty: Ty, value: Operand, has_free_nan: bool) -> Vec<Operand> {
+    let (ty, value) = match ty {
+        Ty::MaybeNan(format) => {
+            let chosen = code.compute(Ty::Float(format), Rvalue::ChooseBits(format, value));
+            let bits = write_float_bits(code, format, chosen);
+            (bits_type(format), bits)
+        }
+        Ty::Float(format) if has_free_nan => {
+            let bits = write_float_bits(code, format, value);
+            (bits_type(format), bits)
+        }
+        Ty::Float(format) => {
+            let bits = bits_type(format);
+            (bits, code.compute(bits, Rvalue::BitCast(ty, bits, value)))
+        }
+        Ty::RawPointer | Ty::NonNull => (Ty::Usize, code.intrinsic(Ty::Usize, Intrinsic::Addr, &[value])),
+        _ => (ty, value),
+    };
+    let mut words = vec![code.compute(WORD, Rvalue::TruncatingCast(ty, WORD, value))];
+    if width(ty) == 128 {
+        let half = Operand::Constant(WORD, 64);
+        let high = code.compute(ty, Rvalue::Binary(BinaryOp::Shr(Mode::Strict), ty, value, half));
+        words.push(code.compute(WORD, Rvalue::TruncatingCast(ty, WORD, high)));
+    }
+    words
+}
+
+fn bits_type(format: Format) -> Ty {
+    match format {
+        Format::Binary32 => Ty::Int(IntTy::U32),
+        Format::Binary64 => WORD,
+    }
+}
+
+/// Calls a row's function and gives the words of its results.
+fn write_call(code: &mut Code, index: usize, row: &Row, bits: &[Operand]) -> Vec<Operand> {
+    let operands: Vec<Operand> = (0..bits.len())
+        .map(|it| write_operand(code, row.operands[it], bits[it]))
+        .collect();
+    let result = result_type(code, row);
+    let value = code.call(result, Item::Row(index).id(), &operands);
+    let has_free_nan = row.formula.has_free_nan();
+    if let &[only] = row.results.as_slice() {
+        return write_words(code, only, value, has_free_nan);
+    }
+    let mut words = Vec::new();
+    for field in 0..row.results.len() {
+        let part = code.compute(row.results[field], Rvalue::Extract(value, 0, field as u32));
+        words.append(&mut write_words(code, row.results[field], part, has_free_nan));
+    }
+    words
+}
+
+impl Formula {
+    /// Whether MIR chooses the bits of a NaN that this gives as a `float`.
+    fn has_free_nan(self) -> bool {
+        match self {
+            Formula::Single(operator) => match operator {
+                Operator::Unary(UnaryOp::Sqrt(mode) | UnaryOp::ToWhole(mode, _)) => mode == Mode::AnyNan,
+                Operator::Binary(
+                    BinaryOp::Add(mode)
+                    | BinaryOp::Sub(mode)
+                    | BinaryOp::Mul(mode)
+                    | BinaryOp::Div(mode)
+                    | BinaryOp::Rem(mode)
+                    | BinaryOp::Min(mode)
+                    | BinaryOp::Max(mode)
+                    | BinaryOp::Minimum(mode)
+                    | BinaryOp::Maximum(mode),
+                ) => mode == Mode::AnyNan,
+                Operator::MulAdd(mode) | Operator::RoundingCast(mode) => mode == Mode::AnyNan,
+                Operator::ChooseBits => true,
+                _ => false,
+            },
+            Formula::After(..) | Formula::DivisionHolds => false,
+            Formula::MulThenAdd(mode)
+            | Formula::MulThenSub(mode)
+            | Formula::SubOfMul(mode)
+            | Formula::ErrorOfMul(mode) => mode == Mode::AnyNan,
+        }
+    }
+}
+
+// ---- What the interpreter says
+
+/// A row's function in the interpreter.
+struct Interpreted {
+    program: interpreter::Program,
+    options: Options,
+    /// How many words the results have.
+    words: usize,
+}
+
+fn pair() -> (ItemId, PackedDeclaration) {
+    let fields = [Ty::Term(0), Ty::Term(1)];
+    let variants = [List::new(&fields)];
+    let terms = TermBuf::new();
+    let definition = TypeDefinition {
+        generics: Generics {
+            parameter_count: 2,
+            terms: terms.as_list(),
+        },
+        variants: List::new(&variants),
+        repr: Repr::default(),
+        hides_niche: false,
+    };
+    (Item::Pair.id(), PackedDeclaration::new(&Declaration::Type(definition)))
+}
+
+impl Interpreted {
+    fn new(row: &Row) -> Interpreted {
+        let mut program = interpreter::Program::new(limits::CompilationConfig::default());
+        let (id, declaration) = pair();
+        program.add_declaration(id, declaration);
+        program.add_function(Item::Row(0).id(), "row", row_function(row));
+
+        // A run gives a scalar, so there is a function for every two words.
+        let types: Vec<Ty> = row.operands.iter().map(|it| stored(*it)).collect();
+        let (mut part, mut words) = (0, 1);
+        while 2 * part < words {
+            let mut code = Code::new(&types);
+            let bits: Vec<Operand> = (0..types.len() as u32).map(|it| Operand::Copy(it)).collect();
+            let own = write_call(&mut code, 0, row, &bits);
+            words = own.len();
+            let mut long = code.compute(LONG, Rvalue::Cast(WORD, LONG, own[2 * part]));
+            if let Some(&next) = own.get(2 * part + 1) {
+                let high = code.compute(LONG, Rvalue::Cast(WORD, LONG, next));
+                let high = code.compute(
+                    LONG,
+                    Rvalue::Binary(BinaryOp::Shl(Mode::Strict), LONG, high, Operand::Constant(WORD, 64)),
+                );
+                long = code.compute(LONG, Rvalue::Binary(BinaryOp::BitOr, LONG, long, high));
+            }
+            program.add_function(Item::Part(part).id(), "part", code.finish(LONG, long));
+            part += 1;
+        }
+        Interpreted {
+            program,
+            options: Options::new(),
+            words,
+        }
+    }
+
+    fn is_defined(&self, operands: &[u128]) -> bool {
+        self.run(operands).expect("the interpreter takes the operands").is_some()
+    }
+
+    /// The words of the results. There are none if the behavior isn't defined.
+    fn run(&self, operands: &[u128]) -> Result<Option<Vec<u64>>, Outcome> {
+        let mut words = Vec::with_capacity(self.words);
+        for part in 0..self.words.div_ceil(2) {
+            match self
+                .program
+                .run(Item::Part(part).id(), operands, &self.options)
+                .outcome()
+            {
+                Outcome::Returned(long) => {
+                    words.push(long as u64);
+                    if words.len() < self.words {
+                        words.push((long >> 64) as u64);
+                    }
+                }
+                Outcome::Faulted(
+                    Fault::Overflow
+                    | Fault::DivisionByZero
+                    | Fault::ShiftOutOfRange
+                    | Fault::LossyCast
+                    | Fault::NanResult,
+                ) => {
+                    return Ok(None);
+                }
+                other => return Err(other),
+            }
+        }
+        Ok(Some(words))
+    }
+}
+
+/// Whether the interpreter takes a row's operator on its types.
+pub fn has_meaning(row: &Row) -> bool {
+    let interpreted = Interpreted::new(row);
+    // A choice only looks at the operand that it gives, and an address may be 0 in only one of the two types of
+    // pointers.
+    [0, 1].iter().all(|&bits| {
+        let operands: Vec<u128> = row
+            .operands
+            .iter()
+            .map(|it| {
+                if matches!(it, Ty::Bool | Ty::RawPointer) {
+                    bits
+                } else {
+                    1
+                }
+            })
+            .collect();
+        match interpreted.run(&operands) {
+            Ok(_) => true,
+            Err(Outcome::Faulted(Fault::InvalidOperands | Fault::WrongType | Fault::WrongResult)) => false,
+            Err(other) => panic!("{}: {other}", row.name()),
+        }
+    })
+}
+
+fn mix(hash: u64, word: u64) -> u64 {
+    hash.rotate_left(23).wrapping_add(word).wrapping_mul(FACTOR)
+}
+
+/// The operands of each case of a chunk, in order.
+fn cases(segment: &Segment, chunk: u64, mut use_case: impl FnMut(&[u128])) {
+    let lists: Vec<Vec<u128>> = segment.lists.iter().map(|it| operands::values(it.0, it.1)).collect();
+    match segment.order {
+        Order::Swept(count) => {
+            for place in chunk * count..(chunk + 1) * count {
+                use_case(&[(place as u32).wrapping_mul(STRIDE) as u128]);
+            }
+        }
+        Order::Paired(start, end) => {
+            for place in start..end {
+                let case: Vec<u128> = lists.iter().map(|it| it[place]).collect();
+                use_case(&case);
+            }
+        }
+        Order::Crossed => {
+            let count: usize = lists.iter().map(|it| it.len()).product();
+            for number in 0..count {
+                let (mut rest, mut case) = (number, vec![0; lists.len()]);
+                for operand in (0..lists.len()).rev() {
+                    case[operand] = lists[operand][rest % lists[operand].len()];
+                    rest /= lists[operand].len();
+                }
+                use_case(&case);
+            }
+        }
+    }
+}
+
+/// What the interpreter gives for a chunk of a segment.
+struct Expected {
+    hash: u64,
+    /// A bit for each case, or nothing if all are defined.
+    defined: Option<Vec<u64>>,
+}
+
+fn interpret(interpreted: &Interpreted, segment: &Segment, name: &str) -> Expected {
+    let (mut hash, mut bits, mut number, mut is_total) = (0u64, Vec::new(), 0u64, true);
+    cases(segment, 0, |operands| {
+        if number % 64 == 0 {
+            bits.push(0);
+        }
+        match interpreted.run(operands) {
+            Ok(Some(words)) => {
+                let last = bits.len() - 1;
+                bits[last] |= 1u64 << (number % 64);
+                for word in words {
+                    hash = mix(hash, word);
+                }
+            }
+            Ok(None) => is_total = false,
+            Err(other) => panic!("{name}: {operands:x?}: {other}"),
+        }
+        number += 1;
+    });
+    Expected {
+        hash,
+        defined: if is_total { None } else { Some(bits) },
+    }
+}
+
+/// Looks at the edges to see where a row has results.
+fn reach(row: &Row, interpreted: &Interpreted) -> Reach {
+    let edges = row.segment(0, Part::Edges, NO_REACH).expect("every row has edges");
+    let found = if row.takes_binary32() {
+        Some(Domain::find(interpreted))
+    } else {
+        None
+    };
+    let (mut is_total, mut is_simple) = (true, true);
+    cases(&edges, 0, |operands| {
+        let is_defined = interpreted.is_defined(operands);
+        is_total &= is_defined;
+        is_simple &= matches!(found, Some(domain) if domain.has(operands[0] as u32) == is_defined);
+    });
+    Reach {
+        is_total,
+        domain: if is_simple { found } else { None },
+    }
+}
+
+const NO_REACH: Reach = Reach {
+    is_total: false,
+    domain: None,
+};
+
+/// What a row could have, for all that only asks for the operands.
+const ANY_REACH: Reach = Reach {
+    is_total: true,
+    domain: Some(EVERYWHERE),
+};
+
+// ---- The programs
+
+/// What is made for some rows.
+pub struct Made {
+    pub program: Program,
+    /// The records of the hashes that the interpreter gives. It is too slow for the last three parts.
+    pub expected: Vec<(u64, u64)>,
+    /// The lists and the segments, for the program in C.
+    pub plan: Vec<u64>,
+}
+
+/// What a program prints. The hash of a chunk depends on every case before, so where it first goes wrong tells which
+/// case did.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Printing {
+    /// A record for each chunk, with its hash.
+    Chunks,
+    /// For one chunk, the number of each group of cases and the hash after it, and then how many cases there were and
+    /// the last hash.
+    Groups(u64),
+    /// For one chunk, the cases of one group: the number of the case and a word of its results, for each of these.
+    Cases(u64, u64),
+}
+
+/// How many bits the number of a case has in its group.
+const GROUP_BITS: u64 = 16;
+
+/// A program that is being made.
+struct Maker {
+    made: Made,
+    lists: Vec<(Values, Ty)>,
+    printing: Printing,
+    /// The words of the plan that are about segments, and how many of those there are.
+    planned: Vec<u64>,
+    segments: u64,
+}
+
+/// The variables of the function that goes through the cases of a row.
+struct Loop<'a> {
+    index: usize,
+    row: &'a Row,
+    segment: &'a Segment,
+    hash: u32,
+    /// The number of the next case.
+    number: u32,
+    /// The static that tells which cases are defined, and how many words it has.
+    defined: Option<(ItemId, usize)>,
+    /// The operands of a sweep that are defined.
+    domain: Domain,
+    printing: Printing,
+}
+
+fn print(code: &mut Code, first: Operand, second: Operand) {
+    code.call(Ty::Unit, Fixed::Print.id(), &[first, second]);
+}
+
+impl Loop<'_> {
+    /// Whether the next case is defined, by the static. There is nothing to test if all are.
+    fn write_test(&self, code: &mut Code) -> Option<Operand> {
+        let (id, count) = self.defined?;
+        let number = Operand::Copy(self.number);
+        let place = code.word(BinaryOp::Shr(Mode::Strict), number, Operand::Constant(WORD, 6));
+        let place = code.compute(Ty::Usize, Rvalue::Cast(WORD, Ty::Usize, place));
+        let word = code.element(id, WORD, count, place);
+        let shifted = code.word(BinaryOp::Shr(Mode::Wrapping), word, number);
+        let bit = code.word(BinaryOp::BitAnd, shifted, Operand::Constant(WORD, 1));
+        let one = Operand::Constant(WORD, 1);
+        Some(code.compute(Ty::Bool, Rvalue::Binary(BinaryOp::Eq, WORD, bit, one)))
+    }
+
+    /// Whether the row has a result for the float with this pattern.
+    fn write_domain_test(&self, code: &mut Code, pattern: Operand) -> Option<Operand> {
+        if self.domain == EVERYWHERE {
+            return None;
+        }
+        let (half, sign) = (Ty::Int(IntTy::U32), Operand::Constant(Ty::Int(IntTy::U32), NEGATIVE as u64));
+        let end = code.variable(half);
+        code.assign(end, Operand::Constant(half, self.domain.positive as u64));
+        let is_negative = code.compute(Ty::Bool, Rvalue::Binary(BinaryOp::Ge, half, pattern, sign));
+        code.open();
+        code.assign(end, Operand::Constant(half, self.domain.negative as u64));
+        code.close_if(is_negative);
+        let others = Operand::Constant(half, NEGATIVE as u64 - 1);
+        let magnitude = code.compute(half, Rvalue::Binary(BinaryOp::BitAnd, half, pattern, others));
+        Some(code.compute(Ty::Bool, Rvalue::Binary(BinaryOp::Lt, half, magnitude, Operand::Copy(end))))
+    }
+
+    /// Uses the operands of the next case, if a test that was written before this holds.
+    fn write_case(&self, code: &mut Code, bits: &[Operand], test: Option<Operand>) {
+        let number = Operand::Copy(self.number);
+        if test.is_some() {
+            code.open();
+        }
+        // Without this, an optimizer moves what depends on only some of the operands out of the innermost loop, and then the
+        // operator isn't compiled as it is anywhere else.
+        let hidden: Vec<Operand> = (0..bits.len())
+            .map(|it| {
+                let ty = stored(self.row.operands[it]);
+                code.intrinsic(ty, Intrinsic::BlackBox(ty), &[bits[it]])
+            })
+            .collect();
+        let words = write_call(code, self.index, self.row, &hidden);
+        for &word in &words {
+            let turned = code.word(
+                BinaryOp::RotateLeft,
+                Operand::Copy(self.hash),
+                Operand::Constant(WORD, 23),
+            );
+            let sum = code.word(BinaryOp::Add(Mode::Wrapping), turned, word);
+            let mixed = code.word(BinaryOp::Mul(Mode::Wrapping), sum, Operand::Constant(WORD, FACTOR));
+            code.assign(self.hash, mixed);
+        }
+        if let Printing::Cases(_, group) = self.printing {
+            let own = code.word(BinaryOp::Shr(Mode::Strict), number, Operand::Constant(WORD, GROUP_BITS));
+            let is_wanted = code.compute(
+                Ty::Bool,
+                Rvalue::Binary(BinaryOp::Eq, WORD, own, Operand::Constant(WORD, group)),
+            );
+            code.open();
+            for word in words {
+                print(code, number, word);
+            }
+            code.close_if(is_wanted);
+        }
+        if let Some(condition) = test {
+            code.close_if(condition);
+        }
+        if let Printing::Groups(_) = self.printing {
+            let last = (1 << GROUP_BITS) - 1;
+            let place = code.word(BinaryOp::BitAnd, number, Operand::Constant(WORD, last));
+            let is_last = code.compute(
+                Ty::Bool,
+                Rvalue::Binary(BinaryOp::Eq, WORD, place, Operand::Constant(WORD, last)),
+            );
+            code.open();
+            let own = code.word(BinaryOp::Shr(Mode::Strict), number, Operand::Constant(WORD, GROUP_BITS));
+            print(code, own, Operand::Copy(self.hash));
+            code.close_if(is_last);
+        }
+        let next = code.word(BinaryOp::Add(Mode::Strict), number, Operand::Constant(WORD, 1));
+        code.assign(self.number, next);
+    }
+
+    /// Goes through all values of the lists from this one on.
+    fn write_crossed(&self, code: &mut Code, lists: &[(ItemId, Ty, usize)], bits: &mut Vec<Operand>) {
+        let Some((&(id, ty, count), rest)) = lists.split_first() else {
+            let test = self.write_test(code);
+            return self.write_case(code, bits, test);
+        };
+        let place = code.open_loop(count as u64);
+        bits.push(code.element(id, ty, count, place));
+        self.write_crossed(code, rest, bits);
+        bits.pop();
+        code.close_loop();
+    }
+
+    fn write_chunk(&self, code: &mut Code, lists: &[(ItemId, Ty, usize)], chunk: Operand) {
+        code.assign(self.hash, Operand::Constant(WORD, 0));
+        code.assign(self.number, Operand::Constant(WORD, 0));
+        match self.segment.order {
+            Order::Crossed => self.write_crossed(code, lists, &mut Vec::new()),
+            Order::Paired(start, end) => {
+                let turn = code.open_loop((end - start) as u64);
+                let place = code.compute(
+                    Ty::Usize,
+                    Rvalue::Binary(
+                        BinaryOp::Add(Mode::Strict),
+                        Ty::Usize,
+                        turn,
+                        Operand::Constant(Ty::Usize, start as u64),
+                    ),
+                );
+                let bits: Vec<Operand> = lists
+                    .iter()
+                    .map(|&(id, ty, count)| code.element(id, ty, count, place))
+                    .collect();
+                let test = self.write_test(code);
+                self.write_case(code, &bits, test);
+                code.close_loop();
+            }
+            Order::Swept(count) => {
+                let (half, float) = (Ty::Int(IntTy::U32), Ty::Float(Format::Binary32));
+                let first = code.compute(
+                    Ty::Usize,
+                    Rvalue::Binary(
+                        BinaryOp::Mul(Mode::Strict),
+                        Ty::Usize,
+                        chunk,
+                        Operand::Constant(Ty::Usize, count),
+                    ),
+                );
+                let turn = code.open_loop(count);
+                let place = code.compute(
+                    Ty::Usize,
+                    Rvalue::Binary(BinaryOp::Add(Mode::Strict), Ty::Usize, first, turn),
+                );
+                let place = code.compute(half, Rvalue::TruncatingCast(Ty::Usize, half, place));
+                let pattern = code.compute(
+                    half,
+                    Rvalue::Binary(
+                        BinaryOp::Mul(Mode::Wrapping),
+                        half,
+                        place,
+                        Operand::Constant(half, STRIDE as u64),
+                    ),
+                );
+                let test = self.write_domain_test(code, pattern);
+                let bits = code.compute(float, Rvalue::BitCast(half, float, pattern));
+                self.write_case(code, &[bits], test);
+                code.close_loop();
+            }
+        }
+    }
+
+    fn write(&self, code: &mut Code, lists: &[(ItemId, Ty, usize)]) {
+        if let Printing::Groups(chunk) | Printing::Cases(chunk, _) = self.printing {
+            self.write_chunk(code, lists, Operand::Constant(Ty::Usize, chunk));
+            if self.printing == Printing::Groups(chunk) {
+                print(code, Operand::Copy(self.number), Operand::Copy(self.hash));
+            }
+            return;
+        }
+        let chunk = code.open_loop(self.segment.chunks);
+        self.write_chunk(code, lists, chunk);
+        let id = code.compute(
+            Ty::Usize,
+            Rvalue::Binary(
+                BinaryOp::Add(Mode::Strict),
+                Ty::Usize,
+                chunk,
+                Operand::Constant(Ty::Usize, self.segment.id),
+            ),
+        );
+        let id = code.compute(WORD, Rvalue::Cast(Ty::Usize, WORD, id));
+        print(code, id, Operand::Copy(self.hash));
+        code.close_loop();
+    }
+}
+
+/// `fn(u64, u64)`, which writes both to the standard output.
+fn print_function() -> PackedFunction {
+    let mut code = Code::new(&[WORD, WORD]);
+    let ty = Ty::Term(code.term(Term::FixedArray(WORD, 2)));
+    let both = code.compute(
+        ty,
+        Rvalue::Construct(ty, 0, List::new(&[Operand::Copy(0), Operand::Copy(1)])),
+    );
+    let buffer = code.open_storage();
+    let place = Place {
+        pointer: Operand::Copy(buffer),
+        ty,
+        projections: List::empty(),
+    };
+    code.push(Statement::Store(place, both));
+    let write = Intrinsic::SystemCall(SystemCall::new(b"write"));
+    code.intrinsic(
+        Ty::Isize,
+        write,
+        &[
+            Operand::Constant(Ty::Usize, 1),
+            Operand::Copy(buffer),
+            Operand::Constant(Ty::Usize, 16),
+        ],
+    );
+    code.close_storage(buffer, ty);
+    code.finish(Ty::Unit, UNIT)
+}
+
+impl Maker {
+    fn add_static(&mut self, id: ItemId, element: Ty, values: &[u128]) {
+        let mut constants = ConstantBuf::new();
+        for &bits in values {
+            constants.push(&Constant::Scalar(element, bits));
+        }
+        let mut terms = TermBuf::new();
+        let ty = Ty::Term(terms.push(&Term::FixedArray(element, values.len() as u64)));
+        let declaration = Declaration::Static(Static {
+            id,
+            terms: terms.as_list(),
+            ty,
+            initial: Constant::Aggregate(ty, 0, constants.as_constants()),
+            writable: false,
+        });
+        self.made
+            .program
+            .declarations
+            .push((id, PackedDeclaration::new(&declaration)));
+    }
+
+    /// Gives the static of a list, the type of its elements and how many it has.
+    fn list(&mut self, list: (Values, Ty)) -> (usize, usize) {
+        let values = operands::values(list.0, list.1);
+        // What a pointer and a `maybe_nan` take is another type's, but `NonNull` has no 0.
+        let key = if list.1 == Ty::NonNull {
+            list
+        } else {
+            (list.0, stored(list.1))
+        };
+        if let Some(index) = self.lists.iter().position(|it| *it == key) {
+            return (index, values.len());
+        }
+        let index = self.lists.len();
+        self.lists.push(key);
+        self.add_static(Item::List(index).id(), stored(list.1), &values);
+        self.made.plan.push(values.len() as u64);
+        for bits in &values {
+            self.made.plan.extend_from_slice(&[*bits as u64, (*bits >> 64) as u64]);
+        }
+        (index, values.len())
+    }
+
+    fn plan(&mut self, index: usize, segment: &Segment, lists: &[(usize, usize)]) {
+        let (order, start, end) = segment.order.numbers();
+        self.planned.extend_from_slice(&[
+            segment.id,
+            index as u64,
+            segment.chunks,
+            order,
+            start,
+            end,
+            lists.len() as u64,
+        ]);
+        for list in lists {
+            self.planned.push(list.0 as u64);
+        }
+        self.segments += 1;
+    }
+
+    fn add_row(&mut self, index: usize, row: &Row, parts: &[Part]) {
+        let (name, interpreted, printing) = (row.name(), Interpreted::new(row), self.printing);
+        // Only the last parts depend on it.
+        let needs_reach = parts
+            .iter()
+            .any(|it| matches!(it, Part::Cross | Part::Sweep | Part::All));
+        let reach = if needs_reach { reach(row, &interpreted) } else { NO_REACH };
+        let mut code = Code::new(&[]);
+        let (hash, number) = (code.variable(WORD), code.variable(WORD));
+
+        for &part in parts {
+            let Some(segment) = row.segment(index, part, reach) else {
+                continue;
+            };
+            let mut defined = None;
+            if matches!(part, Part::Edges | Part::Whole | Part::First | Part::Rest) {
+                let expected = interpret(&interpreted, &segment, &name);
+                self.made.expected.push((segment.id, expected.hash));
+                if let Some(bits) = expected.defined {
+                    let id = Item::Defined(index, part).id();
+                    let words: Vec<u128> = bits.iter().map(|it| *it as u128).collect();
+                    self.add_static(id, WORD, &words);
+                    defined = Some((id, words.len()));
+                }
+            }
+
+            let (mut lists, mut statics) = (Vec::new(), Vec::new());
+            for &list in &segment.lists {
+                let (own, count) = self.list(list);
+                lists.push((own, count));
+                statics.push((Item::List(own).id(), stored(list.1), count));
+            }
+            self.plan(index, &segment, &lists);
+            let cases = Loop {
+                index,
+                row,
+                segment: &segment,
+                hash,
+                number,
+                defined,
+                domain: reach.domain.unwrap_or(EVERYWHERE),
+                printing,
+            };
+            cases.write(&mut code, &statics);
+        }
+
+        self.made
+            .program
+            .functions
+            .push((Item::Row(index).id(), row_function(row)));
+        self.made
+            .program
+            .functions
+            .push((Item::Table(index).id(), code.finish(Ty::Unit, UNIT)));
+    }
+}
+
+/// Makes the program that goes through these parts of these rows, which are given by their numbers.
+pub fn make(rows: &[Row], numbers: &[usize], parts: &[Part], printing: Printing) -> Made {
+    let mut maker = Maker {
+        made: Made {
+            program: Program {
+                functions: vec![(Fixed::Print.id(), print_function())],
+                declarations: vec![pair()],
+            },
+            expected: Vec::new(),
+            plan: Vec::new(),
+        },
+        lists: Vec::new(),
+        printing,
+        planned: Vec::new(),
+        segments: 0,
+    };
+    let mut main = Code::new(&[]);
+    for &number in numbers {
+        maker.add_row(number, &rows[number], parts);
+        main.call(Ty::Unit, Item::Table(number).id(), &[]);
+    }
+    let byte = Ty::Int(IntTy::U8);
+    maker
+        .made
+        .program
+        .functions
+        .push((Fixed::Main.id(), main.finish(byte, Operand::Constant(byte, 0))));
+
+    let Maker {
+        mut made,
+        lists,
+        mut planned,
+        segments,
+        ..
+    } = maker;
+    made.plan.insert(0, lists.len() as u64);
+    made.plan.push(segments);
+    made.plan.append(&mut planned);
+    made
+}
+
+/// The operands of a case, and the words that the interpreter gives for it.
+pub fn describe_case(row: &Row, part: Part, chunk: u64, number: u64) -> String {
+    let segment = row.segment(0, part, ANY_REACH).expect("the row has this part");
+    let (mut next, mut description) = (0, String::from("there is no such case"));
+    cases(&segment, chunk, |operands| {
+        if next == number {
+            let hex = |bits: u128| format!("{bits:#x}");
+            let given: Vec<String> = operands.iter().map(|it| hex(*it)).collect();
+            let words = Interpreted::new(row)
+                .run(operands)
+                .expect("the interpreter takes the operands");
+            let results = match words {
+                Some(words) => describe_words(&words),
+                None => String::from("undefined"),
+            };
+            description = format!("{} {results}", given.join(","));
+        }
+        next += 1;
+    });
+    description
+}
+
+fn describe_words(words: &[u64]) -> String {
+    let all: Vec<String> = words.iter().map(|it| format!("{it:#x}")).collect();
+    all.join(",")
+}
+
+/// The number of each defined case of a part, with each word of the results that the interpreter gives.
+pub fn interpret_all(row: &Row, part: Part) -> Vec<(u64, u64)> {
+    let segment = row.segment(0, part, ANY_REACH).expect("the row has this part");
+    let (interpreted, mut number, mut all) = (Interpreted::new(row), 0, Vec::new());
+    cases(&segment, 0, |operands| {
+        if let Some(words) = interpreted.run(operands).expect("the interpreter takes the operands") {
+            for word in words {
+                all.push((number, word));
+            }
+        }
+        number += 1;
+    });
+    all
+}
+
+/// A hash of the names of all rows and of the operands that each part of them has.
+pub fn fingerprint(rows: &[Row]) -> u64 {
+    let (mut hash, mut seen) = (STRIDE as u64, Vec::new());
+    for index in 0..rows.len() {
+        for byte in rows[index].name().bytes() {
+            hash = mix(hash, byte as u64);
+        }
+        for part in PARTS {
+            let Some(segment) = rows[index].segment(index, part, ANY_REACH) else {
+                continue;
+            };
+            let (order, start, end) = segment.order.numbers();
+            for word in [segment.id, segment.chunks, order, start, end] {
+                hash = mix(hash, word);
+            }
+            for list in segment.lists {
+                let place = seen.iter().position(|it| *it == list);
+                hash = mix(hash, place.unwrap_or(seen.len()) as u64);
+                if place.is_none() {
+                    for bits in operands::values(list.0, list.1) {
+                        hash = mix(mix(hash, bits as u64), (bits >> 64) as u64);
+                    }
+                    seen.push(list);
+                }
+            }
+        }
+    }
+    hash
+}

@@ -1,0 +1,257 @@
+A verdict with `--mir` takes `--axiom PATH` for foreign functions without an `--image`. The official compiler writes the MIR of a
+verdict only if the program calls no foreign code, and every program on a Mac calls some. The file also has the crossing of each
+import, which says how to call it. What a verdict with an `--image` refuses is refused here too.
+
+diff --git a/rattle/compiler/cli/rattle/src/hosted.rt b/rattle/compiler/cli/rattle/src/hosted.rt
+index c3d003f62327..ed7542cfb8da 100644
+--- a/rattle/compiler/cli/rattle/src/hosted.rt
++++ b/rattle/compiler/cli/rattle/src/hosted.rt
+@@ -3,14 +3,14 @@
+ 
+ //! Makes the executable of a conditional verdict. The proved backend builds and checks it, with the adapters
+ //! and the image's stubs as code that has no MIR. No theorem covers those, or the second link, which gives
+-//! the same code the hosted runtime.
++//! the same code the hosted runtime. With `--mir` there is no executable, and the MIR is written instead.
+ 
+ use crate::ids::Ids;
+ use crate::{axioms, bodies, config, proved};
+ use backend::Program;
+ use cli::arguments::Arguments;
+ use cli::steps::{image_error, link_error};
+-use cli::{disk, messages};
++use cli::{disk, messages, mir_file};
+ use codegen::Unlinked;
+ use hosted::{Boundary, Image};
+ use layout::{ItemMap, Types};
+@@ -31,15 +31,52 @@ pub fn write_executable(
+     let bytes = executable(arguments, verdict, pool)?;
+     ids.with_own()?;
+ 
+-    // No executable is left without its list.
++    write_list(arguments, &axioms::list(verdict.imports(), logic_axioms))?;
++    let written = disk::write_executable(arguments.output, &bytes);
++    or_without_list(arguments, written)
++}
++
++/// For another backend, which makes the adapters itself, from the crossings that follow the crates. It is
++/// trusted that the file has the verdict's crates, `main` and limits.
++#[never_panics]
++#[unconfined]
++pub fn write_mir(
++    arguments: &Arguments<'_>,
++    verdict: ConditionalVerdict,
++    ids: Ids,
++    logic_axioms: &[String],
++) -> Result<(), String> {
++    axioms::check(&arguments.axioms, verdict.imports())?;
++    // The file has no adapters, but a program that can't have them is refused here too.
++    adapters_of(&verdict)?;
++
+     let list = axioms::list(verdict.imports(), logic_axioms);
++    let (main, limits) = (verdict.main(), verdict.limits());
++    let hints = bodies::read_all(&arguments.bodies, limits)?;
++    let file = mir_file::to_bytes(verdict.into_crates(), &hints, main, limits);
++    ids.with_own()?;
++
++    write_list(arguments, &list)?;
++    let written = disk::write(arguments.output, &file);
++    or_without_list(arguments, written)
++}
++
++/// This comes before the output, so that none is left without its list.
++#[never_panics]
++#[unconfined]
++fn write_list(arguments: &Arguments<'_>, list: &str) -> Result<(), String> {
+     disk::note(list.trim_end())?;
+-    disk::write(&disk::axioms_beside(arguments.output), list.as_bytes())?;
+-    if let Err(message) = disk::write_executable(arguments.output, &bytes) {
++    disk::write(&disk::axioms_beside(arguments.output), list.as_bytes())
++}
++
++/// Removes the list if the output couldn't be written.
++#[never_panics]
++#[unconfined]
++fn or_without_list(arguments: &Arguments<'_>, written: Result<(), String>) -> Result<(), String> {
++    if written.is_err() {
+         disk::remove_old(&disk::axioms_beside(arguments.output))?;
+-        return Err(message);
+     }
+-    Ok(())
++    written
+ }
+ 
+ #[never_panics]
+diff --git a/rattle/compiler/cli/rattle/src/main.rt b/rattle/compiler/cli/rattle/src/main.rt
+index e34723e21175..d4385205baba 100644
+--- a/rattle/compiler/cli/rattle/src/main.rt
++++ b/rattle/compiler/cli/rattle/src/main.rt
+@@ -98,7 +98,7 @@ fn run() -> Result<(), String>
+         Step::Contracts => proofs::contracts(&arguments, &pool),
+         Step::Theorem => proofs::theorem(&arguments, &pool),
+         Step::Typing => proofs::typing(&arguments),
+-        Step::Verdict if arguments.image.is_some() => {
++        Step::Verdict if arguments.is_conditional() => {
+             proofs::conditional_verdict(&arguments, &pool)
+         }
+         Step::Verdict => proofs::verdict(&arguments, &pool),
+diff --git a/rattle/compiler/cli/rattle/src/proofs.rt b/rattle/compiler/cli/rattle/src/proofs.rt
+index fa3c863b724c..e73db4770304 100644
+--- a/rattle/compiler/cli/rattle/src/proofs.rt
++++ b/rattle/compiler/cli/rattle/src/proofs.rt
+@@ -593,6 +593,9 @@ pub fn conditional_verdict(arguments: &Arguments<'_>, pool: &Pool) -> Result<(),
+         .describe_axioms(verdict.axioms())
+         .map_err(without_sources)?;
+     note_limits(verdict.limits())?;
++    if arguments.writes_mir {
++        return crate::hosted::write_mir(arguments, verdict, ids, &described);
++    }
+     note_space(arguments.runtime())?;
+     crate::hosted::write_executable(arguments, &verdict, ids, &described, pool)
+ }
+diff --git a/rattle/compiler/cli/rattle/src/sources.rt b/rattle/compiler/cli/rattle/src/sources.rt
+index 948e315f7c36..f5408650575d 100644
+--- a/rattle/compiler/cli/rattle/src/sources.rt
++++ b/rattle/compiler/cli/rattle/src/sources.rt
+@@ -270,7 +270,7 @@ impl<'a> Sources<'a> {
+                     reason.as_str()
+                 ),
+                 Error::NoImports => String::from(
+-                    "error: the program calls no foreign function, so it takes no `--image`\n\n",
++                    "error: the program calls no foreign function, so it takes no `--image`, and no `--axiom` for foreign code\n\n",
+                 ),
+                 Error::NotDefined(name) => format!(
+                     "error: the program uses `{}`, which is declared in an `extern \"Rattle\"` block and which no crate defines{}\n\n",
+diff --git a/rattle/compiler/cli/src/arguments.rt b/rattle/compiler/cli/src/arguments.rt
+index e4dbdac0eb02..e1199b379ea5 100644
+--- a/rattle/compiler/cli/src/arguments.rt
++++ b/rattle/compiler/cli/src/arguments.rt
+@@ -59,7 +59,7 @@ options:
+   --codegen-output FILE     where the interface step also writes the codegen interface
+   --export-output FILE      where the bodies step also writes what `export` would
+   --image FILE              what the system's linker made of the imports, foreign code and libc
+-  --axiom PATH              let a verdict with an --image take the contracts of the foreign
++  --axiom PATH              let a verdict with an --image or --mir take the contracts of the foreign
+                             functions in a crate or MODULE::*, or of this one, as axioms
+   --axiom MODULE.NAME       let proofs use Prim.Axiom.lem, Prim.Axiom.ac or an axiom of a --logic;
+                             each step that reads those proofs needs it too, and a verdict lists it
+@@ -71,7 +71,7 @@ options:
+   --sliced                  let a verdict take only what it reaches; the crates below need it too.
+                             The typing step then writes only that it passed
+   --mir                     make a verdict write the MIR that it verified, in place of an executable;
+-                            `verified compile` reads that file
++                            `verified compile` reads that file, if it calls no foreign function
+   --checked-logic FOLDER    the output of the logic step
+   --contracts FILE          the contracts of a crate below; given its own, a theorem reuses them
+   --antt NAME=FILE          a file of specs/ or proofs/, like Lib.antt=specs/Lib.antt;
+@@ -140,7 +140,7 @@ options of link and verdict:
+   --stack-size BYTES   the stack size to use when `ulimit -s` is too large (default: 8 MiB)
+   --table-space BYTES  room for the tables that generic code builds (default: 256 MiB)
+ 
+-option of theorem, and of verdict with no --image:
++option of theorem, and of a verdict with no foreign code:
+   --processor NAME  x86-64-v3 (default) or x86-64-v4+vbmi2+vnni+vpopcntdq, which needs VBMI
+                     too. A theorem has the code of each `asm fn` that runs on it, and a verdict
+                     with such code holds only on it
+@@ -444,15 +444,20 @@ impl<'a> Arguments<'a> {
+     }
+ 
+     fn check_processor(&self) -> Result<(), String> {
+-        let is_used = matches!(self.step, Step::Theorem | Step::Verdict) && self.image.is_none();
++        let is_used = matches!(self.step, Step::Theorem | Step::Verdict) && !self.is_conditional();
+         if self.uses_avx512 && !is_used {
+             return Err(String::from(
+-                "error: only `theorem`, and `verdict` with no `--image`, take this `--processor`",
++                "error: only `theorem`, and a `verdict` with no foreign code, take this `--processor`",
+             ));
+         }
+         Ok(())
+     }
+ 
++    /// Whether a verdict takes the contracts of foreign functions as axioms.
++    pub fn is_conditional(&self) -> bool {
++        self.image.is_some() || !self.axioms.is_empty()
++    }
++
+     fn check_mir(&self) -> Result<(), String> {
+         if self.writes_mir && (self.image.is_some() || !matches!(self.step, Step::Verdict)) {
+             return Err(String::from("error: only a verdict with no `--image` takes `--mir`"));
+@@ -493,10 +498,10 @@ impl<'a> Arguments<'a> {
+             return Err(String::from("error: only `link` and `verdict` take an `--image`"));
+         }
+         if !self.axioms.is_empty()
+-            && (self.image.is_none() || !matches!(self.step, Step::Verdict))
++            && ((self.image.is_none() && !self.writes_mir) || !matches!(self.step, Step::Verdict))
+         {
+             return Err(String::from(
+-                "error: only a verdict with an `--image` takes an `--axiom` for foreign code",
++                "error: only a verdict with an `--image` or `--mir` takes an `--axiom` for foreign code",
+             ));
+         }
+         Ok(())
+diff --git a/rattle/compiler/proving/prover/src/verdict/assuming.rt b/rattle/compiler/proving/prover/src/verdict/assuming.rt
+index bf359fba9be9..682636b859b7 100644
+--- a/rattle/compiler/proving/prover/src/verdict/assuming.rt
++++ b/rattle/compiler/proving/prover/src/verdict/assuming.rt
+@@ -26,7 +26,10 @@ use codegen::{Named, Unit};
+ use foreign::Crossing;
+ use goals::Library;
+ use limits::CompilationConfig;
+-use mir::{BodyBuf, Function, List, PackedFunction, Statement};
++use mir::{
++    BodyBuf, Constant, Constants, Declaration, Function, IntTy, List, PackedDeclaration,
++    PackedFunction, Statement, Static, TermBuf, Ty,
++};
+ use quote::{cite, quote_id};
+ use statements::list;
+ use std::collections::BTreeSet;
+@@ -57,6 +60,25 @@ impl ConditionalVerdict {
+         self.crates.as_slice()
+     }
+ 
++    /// The same for another backend, with each import's crossing beside its function, as the constant
++    /// that lowering makes of it. A theorem leaves that out, so one in a crate's layer is an author's.
++    #[never_panics]
++    pub fn into_crates(self) -> Vec<Unit> {
++        let ConditionalVerdict {
++            mut crates,
++            imports,
++            ..
++        } = self;
++        let (mut functions, mut crossings) = (Vec::new(), Vec::new());
++        'imports: for import in imports {
++            functions.push(import.function);
++            crossings.push(constant_with(import.crossing));
++        }
++        crates.pop();
++        crates.push(Unit::new(functions, crossings));
++        crates
++    }
++
+     #[total]
+     pub fn main(&self) -> ItemId {
+         self.main
+@@ -164,6 +186,24 @@ impl Prover {
+     }
+ }
+ 
++/// The constant that lowering makes of a crossing.
++#[never_panics]
++fn constant_with(crossing: Crossing) -> Named<PackedDeclaration> {
++    let id = Crossing::constant_of(crossing.function());
++    let (bytes, mut terms) = (crossing.into_bytes(), TermBuf::new());
++    let array = mir::Term::FixedArray(Ty::Int(IntTy::U8), bytes.len() as u64);
++    let ty = Ty::Term(terms.push(&array));
++    let constant = PackedDeclaration::new(&Declaration::Static(Static {
++        id,
++        terms: terms.as_list(),
++        ty,
++        initial: Constant::Aggregate(ty, 0, Constants::from_bytes(&bytes)),
++        writable: false,
++    }));
++    let name = Name::from_string(format!("generated_{:016x}", id.to_bits()));
++    Named::new(id, name, constant)
++}
++
+ /// Those that the program's MIR or proofs name. antt refuses the link if one is left out.
+ #[never_panics]
+ fn find_imports(theorems: &[Theorem]) -> Result<Vec<Import>, Vec<Error>> {

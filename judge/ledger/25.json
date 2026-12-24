@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/arrays/large/src/main.rt",
+  "rootCause": "macOS puts a program up to 64 MiB after 4 GiB and its own libraries at 6 GiB, and the linker takes programs of any size, so one with more than 1,984 MiB of variables ended before its first instruction, at some starts and not at others",
+  "class": "image-too-large",
+  "component": "vrc/src/link.rs",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "vrc/tests/link.rs::a_program_that_macos_could_not_start_is_refused",
+  "severity": 2,
+  "state": "closed"
+}

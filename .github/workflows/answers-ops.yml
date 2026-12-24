@@ -1,0 +1,99 @@
+# Has the official compiler compile the table of scalar operators (`judge/ops`) on an x86-64 computer, and gives what its programs
+# compute. That judges the compiler here, whose interpreter was compiled by the translator that is judged.
+#
+# It runs when someone pushes to the branch `answers-ops`. To get the answers: node judge/ops/run.ts --fetch-answers
+name: Answers of scalar operators
+
+on:
+  push:
+    branches: [answers-ops]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      # `pins/pins.json` says which source, which compiler and which pack these are.
+      - name: Read the pins
+        run: |
+          jq -r '"COMMIT=\(.official.commit)", "TREE=\(.official.tree)", "SOURCE=\(.official.repository)", "COMPILER=\(.compiler.sha256)",
+            "PACK=https://github.com/\(.pack.repository)/releases/download/\(.pack.release)/\(.pack.archive.name)", "PACK_SHA256=\(.pack.archive.sha256)"' \
+            pins/pins.json | tee -a "$GITHUB_ENV"
+      - name: Get the official source
+        run: |
+          git init --quiet "$RUNNER_TEMP/source"
+          cd "$RUNNER_TEMP/source"
+          git fetch --quiet --depth 1 "$SOURCE" "$COMMIT"
+          git checkout --quiet FETCH_HEAD
+          test "$(git rev-parse 'HEAD^{tree}')" = "$TREE"
+      - name: Get the reference pack
+        run: |
+          uname -m; nproc; grep -m1 'model name' /proc/cpuinfo
+          curl --silent --show-error --fail --location --output "$RUNNER_TEMP/pack.tar.xz" "$PACK"
+          echo "$PACK_SHA256  $RUNNER_TEMP/pack.tar.xz" | sha256sum --check
+          mkdir "$RUNNER_TEMP/pack"
+          tar -xJf "$RUNNER_TEMP/pack.tar.xz" -C "$RUNNER_TEMP/pack"
+          echo "$COMPILER  $RUNNER_TEMP/pack/rattle" | sha256sum --check
+      - name: Compile the table
+        run: |
+          cd "$RUNNER_TEMP/source/rattle"
+          time "$GITHUB_WORKSPACE/judge/ops/hosted/build.sh" "$RUNNER_TEMP/pack" "$RUNNER_TEMP/rows"
+          "$RUNNER_TEMP/rows" fingerprint
+          "$RUNNER_TEMP/rows" list | sha256sum
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rows
+          path: ${{ runner.temp }}/rows
+          retention-days: 7
+  compute:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      matrix:
+        shard: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rows
+      - name: Compute the records
+        run: |
+          chmod +x rows
+          time python3 judge/ops/hosted/answers.py compute "$PWD/rows" ${{ matrix.shard }} 12 records-${{ matrix.shard }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: records-${{ matrix.shard }}
+          path: records-${{ matrix.shard }}
+          retention-days: 7
+  merge:
+    needs: compute
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: rows
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: records-*
+          merge-multiple: true
+      - name: Put the answers together
+        run: |
+          chmod +x rows
+          python3 judge/ops/hosted/answers.py merge "$PWD/rows" answers.bin records-*
+          sha256sum answers.bin
+      - uses: actions/upload-artifact@v4
+        with:
+          name: answers
+          path: answers.bin
+          retention-days: 30

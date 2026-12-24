@@ -1,0 +1,11 @@
+[package]
+name = "vrc"
+version = "0.1.0"
+edition = "2024"
+
+[features]
+# Builds programs whose atomic operations have no order. See the feature of `translate`.
+weak-atomics = ["translate/weak-atomics"]
+
+[dependencies]
+translate = { path = "../translate" }

@@ -1,0 +1,8 @@
+{
+  "id": "patched",
+  "command": ["node", "judge/patched/run.ts"],
+  "tiers": { "change": ["--jobs", "15"], "adoption": ["--jobs", "15"] },
+  "seconds": 1200,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "antt-link/", "chain/", "patches/", "pins/", "runtime/", "translate/", "vrc/"]
+}

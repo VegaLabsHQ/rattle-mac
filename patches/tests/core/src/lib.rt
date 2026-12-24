@@ -1,0 +1,20 @@
+//! As much of `core` as the programs here ask for. The proofs of the real one take gigabytes of memory.
+
+#![total]
+
+#[lang = "prelude"]
+pub mod prelude {}
+
+/// A verdict with axioms finds `core` by this.
+#[lang = "option"]
+pub enum Option<T> {
+    None,
+    Some(T),
+}
+
+#[lang = "phantom_data"]
+pub struct PhantomData<T>;
+
+/// `extern "C" fn(A) -> R` is `ExternFn<fn(A) -> R>`.
+#[lang = "extern_fn"]
+pub struct ExternFn<F>(&'static (), PhantomData<F>);

@@ -1,0 +1,30 @@
+rattle-mac
+Copyright 2026 VegaLabs
+
+This is not an Anthropic product, and Anthropic neither made nor endorses it.
+
+It builds on the following works, which are under the Apache License 2.0:
+
+Rattle (https://github.com/anthropics/rattle)
+Copyright 2026 Anthropic PBC
+This product includes software developed at Anthropic PBC.
+Some files here contain modified parts of it: programs in judge/suite/twins/, judge/enter/library/, judge/ops/rows/,
+judge/mir/interpret/ and judge/source/interpret/, the crates in vrc/parts/heap/ and antt-link/, the checksum in
+translate/src/file.rs, and the patches in patches/ and judge/.
+Each says so in its first lines or in ORIGINS.md, which lists them all. The rest of the official source is not in this
+repository. chain/fetch.ts downloads it. A release named source-* of this repository has an unchanged copy of it and
+of the crates in its antt/Cargo.lock, each under its own license. Its third-party notices are in rattle/NOTICE,
+antt/NOTICE.md and the files that those name.
+
+The Rand project (https://github.com/rust-random/rand)
+Copyright 2018 Developers of the Rand project, under the Apache License 2.0 or the MIT license
+Part of judge/ops/rows/src/operands.rt follows a file of Rattle that is modified from it.
+
+roscopeco/rattle (https://github.com/roscopeco/rattle), a fork of Rattle
+translate/ and runtime/ began as files of its port to macOS, and patches/antt-macos.patch is one of its commits.
+
+openrattleorg/rattle (https://github.com/openrattleorg/rattle), a fork of Rattle
+judge/suite/check_programs.py and judge/suite/exceptions.json began as files of it.
+
+ORIGINS.md names each of these files with its commit and says which ones were changed. The first commit of this
+repository has all of them unchanged.

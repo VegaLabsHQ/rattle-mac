@@ -1,0 +1,7 @@
+[workspace]
+members = ["translate", "vrc"]
+resolver = "3"
+
+# The tests compute what millions of operations give, to compare it with what the translated programs do.
+[profile.test]
+opt-level = 1

@@ -1,0 +1,9 @@
+{
+  "id": "suite",
+  "command": ["node", "judge/suite/run.ts", "--planted", "20"],
+  "tiers": { "change": ["--shard", "0/8"], "adoption": [] },
+  "seconds": 7200,
+  "gigabytes": 5,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "antt-link/", "chain/", "judge/ledger/", "patches/", "pins/", "runtime/", "translate/", "vrc/"]
+}

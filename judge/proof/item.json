@@ -1,0 +1,7 @@
+{
+  "id": "proof",
+  "command": ["node", "judge/proof/run.ts"],
+  "tiers": { "change": [], "adoption": [] },
+  "seconds": 5400,
+  "inputs": ["Cargo.toml", "Cargo.lock", "antt-link/", "chain/", "patches/", "runtime/", "translate/", "vrc/"]
+}

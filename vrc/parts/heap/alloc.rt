@@ -1,0 +1,78 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified by VegaLabs from `rattle/library/heap/src/alloc.rt` of the official source (ORIGINS.md).
+
+//! The allocator that a program has if it names no other.
+
+mod kept;
+
+pub use kept::{has as has_kept, release as release_kept};
+
+use core::alloc::{AllocError, Allocator, write_zeros};
+use core::operations::{addr, copy_nonoverlapping, with_addr};
+
+/// What `malloc` aligns every block to.
+const USUAL_ALIGN: usize = 16;
+
+unsafe extern "C" {
+    fn malloc(size: usize) -> *mut u8;
+    fn calloc(count: usize, size: usize) -> *mut u8;
+    fn realloc(block: *mut u8, size: usize) -> *mut u8;
+    fn posix_memalign(place: *mut *mut u8, align: usize, size: usize) -> i32;
+    fn free(block: *mut u8);
+}
+
+#[derive(Clone, Copy)]
+#[uses(crate::ENDING)]
+pub struct Heap;
+
+/// As in the official crate, an empty block takes no memory, and its address is its alignment.
+unsafe impl Allocator for Heap {
+    fn allocate(&self, size: usize, align: usize) -> Result<*mut u8, AllocError> {
+        if size == 0 {
+            return Ok(unsafe { with_addr(0 as *const u8, align) });
+        }
+        if align <= USUAL_ALIGN {
+            return given(unsafe { malloc(size) });
+        }
+        let mut block = 0 as *mut u8;
+        if unsafe { posix_memalign(&raw mut block, align, size) } != 0 {
+            return Err(AllocError);
+        }
+        given(block)
+    }
+
+    unsafe fn deallocate(&self, block: *mut u8, size: usize, align: usize) {
+        if size != 0 {
+            unsafe { free(block) }
+        }
+    }
+
+    fn allocate_zeroed(&self, size: usize, align: usize) -> Result<*mut u8, AllocError> {
+        if size != 0 && align <= USUAL_ALIGN {
+            return given(unsafe { calloc(1, size) });
+        }
+        let block = self.allocate(size, align)?;
+        unsafe { write_zeros(block, size) };
+        Ok(block)
+    }
+
+    unsafe fn reallocate(&self, block: *mut u8, size: usize, new_size: usize, align: usize) -> Result<*mut u8, AllocError> {
+        if size != 0 && new_size != 0 && align <= USUAL_ALIGN {
+            return given(unsafe { realloc(block, new_size) });
+        }
+        let new = self.allocate(new_size, align)?;
+        unsafe {
+            copy_nonoverlapping(new, block, if size < new_size { size } else { new_size });
+            self.deallocate(block, size, align);
+        }
+        Ok(new)
+    }
+}
+
+fn given(block: *mut u8) -> Result<*mut u8, AllocError> {
+    if unsafe { addr(block) } == 0 {
+        return Err(AllocError);
+    }
+    Ok(block)
+}

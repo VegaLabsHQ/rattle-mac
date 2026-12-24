@@ -1,0 +1,99 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified by VegaLabs from `rattle/library/std/tests/threads/left_stacks/src/main.rt` of the official source (ORIGINS.md).
+
+//! What the official test `library/std/tests/threads/left_stacks` checks: once no address is left, the stacks of threads that have ended
+//! are there for others.
+//!
+//! That test also starts threads until macOS refuses one. Each new thread has the system allocate its thread locals, and if the last
+//! addresses go at that moment, Apple's allocator ends the process, with "BUG IN LIBMALLOC". Here all threads have started before
+//! anything is filled.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+const KIB: usize = 1024;
+const MIB: usize = 1024 * KIB;
+const SMALL_STACK: usize = 256 * KIB;
+
+const ASKING_EARLY: usize = 1;
+const ENDING: usize = 2;
+const ASKING: usize = 3;
+
+static STAGE: AtomicUsize = AtomicUsize::new(0);
+static STARTED: AtomicUsize = AtomicUsize::new(0);
+
+fn pause() {
+    thread::sleep(Duration::from_millis(2));
+}
+
+fn wait_for(stage: usize) {
+    STARTED.fetch_add(1, Ordering::SeqCst);
+    while STAGE.load(Ordering::SeqCst) < stage {
+        pause();
+    }
+}
+
+/// Whether a thread that has allocated nothing yet can do that.
+fn asks_at(stage: usize) -> JoinHandle<bool> {
+    thread::spawn_with_stack(SMALL_STACK, move || {
+        wait_for(stage);
+        let mut bytes = Vec::<u8>::new();
+        bytes.try_reserve(1).is_ok()
+    })
+}
+
+/// Each has the usual stack of 32 MiB, and allocates nothing.
+fn two_threads(until: usize) -> [JoinHandle<()>; 2] {
+    [(); 2].map(|()| thread::spawn(move || wait_for(until)))
+}
+
+fn end(threads: [JoinHandle<()>; 2]) {
+    for handle in threads {
+        handle.join();
+    }
+    // A thread leaves its stack just after it is joined.
+    thread::sleep(Duration::from_millis(50));
+}
+
+fn main() -> u8 {
+    // What two stacks have taken is there again for one large block, and for one large stack.
+    end(two_threads(0));
+    drop(Vec::<u8>::with_capacity(200 * MIB));
+    end(two_threads(0));
+    thread::spawn_with_stack(200 * MIB, || ()).join();
+    thread::sleep(Duration::from_millis(50));
+
+    STARTED.store(0, Ordering::SeqCst);
+    let ending = two_threads(ENDING);
+    let early = asks_at(ASKING_EARLY);
+    let late = asks_at(ASKING);
+    while STARTED.load(Ordering::SeqCst) < 4 {
+        pause();
+    }
+
+    let mut blocks = Vec::<Vec<u8>>::with_capacity(4096);
+    for size in [16 * MIB, MIB, 256 * KIB, 64 * KIB, 16 * KIB] {
+        loop {
+            let mut block = Vec::new();
+            if blocks.len() == blocks.capacity() || block.try_reserve_exact(size).is_err() {
+                break;
+            }
+            blocks.push(block);
+        }
+    }
+    if blocks.len() == blocks.capacity() {
+        return 1;
+    }
+
+    STAGE.store(ASKING_EARLY, Ordering::SeqCst);
+    if early.join() {
+        return 2;
+    }
+
+    STAGE.store(ENDING, Ordering::SeqCst);
+    end(ending);
+    STAGE.store(ASKING, Ordering::SeqCst);
+    if late.join() { 0 } else { 3 }
+}

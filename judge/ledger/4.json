@@ -1,0 +1,12 @@
+{
+  "seed": "629",
+  "program": null,
+  "rootCause": "Apple clang 21 makes one fmaxnm or fminnm of a comparison with a constant and the choice that follows, but those give a NaN if the number is a signaling NaN, so the larger of such a NaN and 3 was a NaN and not 3",
+  "class": "signaling-nan",
+  "component": "translate/src/arith.rs",
+  "foundBy": "mir",
+  "fix": null,
+  "test": "translate/tests/support/cases.rs::signaling_nans",
+  "severity": 1,
+  "state": "closed"
+}

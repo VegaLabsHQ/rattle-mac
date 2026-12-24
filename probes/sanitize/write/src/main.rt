@@ -1,0 +1,16 @@
+//! Writes past the end of a block of the heap. Nothing proves that the index is right, and no build checks it.
+
+use std::vec::Vec;
+
+fn main() -> u8 {
+    let mut values: Vec<u8> = Vec::new();
+    values.push(1);
+    let size = values.len();
+    write_at(values.as_mut_slice(), size + 15);
+    0
+}
+
+#[inline(never)]
+fn write_at(values: &mut [u8], index: usize) {
+    values[index] = 7;
+}

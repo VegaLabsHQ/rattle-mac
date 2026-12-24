@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "program": "crash_lines",
+  "target": "aarch64-macos",
+  "minimumSystem": "14.4",
+  "crates": [
+    {
+      "name": "crash_dialect",
+      "root": "dialect/lib.rt",
+      "dependencies": ["core", "std"],
+      "edition": 2024,
+      "features": [],
+      "env": {},
+      "debugAssertions": true,
+      "library": true
+    },
+    {
+      "name": "crash_lines",
+      "root": "src/main.rs",
+      "dependencies": ["core", "std", "crash_dialect"],
+      "edition": 2024,
+      "features": [],
+      "env": {},
+      "debugAssertions": true,
+      "library": false
+    }
+  ],
+  "link": { "c": [], "frameworks": [], "archives": [], "bundle": null },
+  "axioms": []
+}

@@ -1,0 +1,11 @@
+-- The proofs of each program here that calls `arc4random_uniform`. All of them are compiled as the crate `app`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+from Rattle.app.crate.needs use main-arc4random_uniform-requires-goal, main-returns-goal
+
+pub main-arc4random_uniform-requires {𝓁} : main-arc4random_uniform-requires-goal {𝓁}
+main-arc4random_uniform-requires known = grind_qf
+
+pub main-returns {𝓁} : main-returns-goal {𝓁}
+main-returns known = grind_qf

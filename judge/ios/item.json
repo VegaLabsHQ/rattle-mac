@@ -1,0 +1,8 @@
+{
+  "id": "ios",
+  "command": ["node", "platform/ios/run.ts"],
+  "tiers": { "change": ["names", "variadics", "mac"], "adoption": ["names", "variadics", "mac"] },
+  "seconds": 900,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "antt-link/", "chain/", "judge/csig/variadic.ts", "patches/", "pins/", "platform/ios/", "runtime/", "translate/", "vrc/"]
+}

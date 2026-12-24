@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/config/in_main.rt",
+  "rootCause": "A thread that names no size always got 64 MiB, whatever `ulimit -s` says, and one that names a size got at least 1 MiB, so programs went on that have to run out of stack. The first thread has what the linker gives it, which macOS allows no limit to change",
+  "class": "stack-size",
+  "component": "runtime/threads.c",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "runtime/test/threads.c::spawning",
+  "severity": 2,
+  "state": "closed"
+}

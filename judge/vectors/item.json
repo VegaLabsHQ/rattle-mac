@@ -1,0 +1,12 @@
+{
+  "id": "vectors",
+  "command": ["node", "judge/vectors/run.ts"],
+  "tiers": {
+    "quick": ["--count"],
+    "change": ["--programs", "all"],
+    "adoption": ["--programs", "all", "--planted"]
+  },
+  "seconds": 3600,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "antt-link/", "chain/", "judge/ledger/", "judge/mir/", "pins/", "runtime/", "translate/", "vrc/config/"]
+}

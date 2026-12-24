@@ -1,0 +1,8 @@
+{
+  "id": "rules",
+  "command": ["node", "judge/rules/run.ts"],
+  "tiers": { "quick": [], "change": [], "adoption": [] },
+  "seconds": 600,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "ORIGINS.md", "chain/", "judge/ledger/", "judge/ledger.ts", "patches/", "pins/", "runtime/", "translate/", "vrc/"]
+}

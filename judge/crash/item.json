@@ -1,0 +1,8 @@
+{
+  "id": "crash",
+  "command": ["node", "probes/crash/run.ts"],
+  "tiers": { "change": ["deep", "lines", "strip"], "adoption": ["deep", "lines", "strip", "profile"] },
+  "seconds": 1200,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "chain/", "patches/", "pins/", "probes/crash/", "probes/lib/", "runtime/", "translate/", "vrc/"]
+}

@@ -1,0 +1,526 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified by VegaLabs from `rattle/compiler/backend/codegen/optimizing/tests/vectors/src/pools.rt` of the official source (ORIGINS.md).
+
+//! The rows of the table: each operator on scalars, in each of its modes, for all types that it takes.
+//!
+//! The official interpreter decides which types an operator takes. So this only has to try every type.
+
+#![dialect(Rust)]
+
+use crate::code::Code;
+use crate::program;
+use mir::{BinaryOp, Format, IntTy, Intrinsic, List, Mode, Operand, Rounding, Rvalue, Ty, UnaryOp, WideOp};
+
+/// Gives all values of an enum of the official compiler. One of its variants that has no line here makes this fail to
+/// compile, since the match lacks it.
+macro_rules! every {
+    ($every:ident, $Enum:ty, { $($variant:pat => $values:expr,)+ }) => {
+        pub fn $every() -> Vec<$Enum> {
+            fn _has_a_line(one: $Enum) {
+                match one {
+                    $($variant => {})+
+                }
+            }
+            let mut all: Vec<$Enum> = Vec::new();
+            $(all.extend_from_slice(&$values);)+
+            all
+        }
+    };
+}
+
+every!(modes, Mode, {
+    Mode::Strict => [Mode::Strict],
+    Mode::Wrapping => [Mode::Wrapping],
+    Mode::Saturating => [Mode::Saturating],
+    Mode::AnyNan => [Mode::AnyNan],
+});
+
+every!(roundings, Rounding, {
+    Rounding::TowardZero => [Rounding::TowardZero],
+    Rounding::TowardNegative => [Rounding::TowardNegative],
+    Rounding::TowardPositive => [Rounding::TowardPositive],
+    Rounding::TiesAway => [Rounding::TiesAway],
+    Rounding::TiesEven => [Rounding::TiesEven],
+});
+
+every!(integers, IntTy, {
+    IntTy::U8 => [IntTy::U8],
+    IntTy::U16 => [IntTy::U16],
+    IntTy::U32 => [IntTy::U32],
+    IntTy::U64 => [IntTy::U64],
+    IntTy::U128 => [IntTy::U128],
+    IntTy::I8 => [IntTy::I8],
+    IntTy::I16 => [IntTy::I16],
+    IntTy::I32 => [IntTy::I32],
+    IntTy::I64 => [IntTy::I64],
+    IntTy::I128 => [IntTy::I128],
+});
+
+every!(formats, Format, {
+    Format::Binary32 => [Format::Binary32],
+    Format::Binary64 => [Format::Binary64],
+});
+
+// `()` has no bits, and a term's type is one of the others.
+every!(scalars, Ty, {
+    Ty::Unit => [],
+    Ty::Bool => [Ty::Bool],
+    Ty::Usize => [Ty::Usize],
+    Ty::Isize => [Ty::Isize],
+    Ty::RawPointer => [Ty::RawPointer],
+    Ty::NonNull => [Ty::NonNull],
+    Ty::Int(_) => map(&integers(), |it| Ty::Int(it)),
+    Ty::Float(_) => map(&formats(), |it| Ty::Float(it)),
+    Ty::MaybeNan(_) => map(&formats(), |it| Ty::MaybeNan(it)),
+    Ty::Term(_) => [],
+});
+
+every!(unary_ops, UnaryOp, {
+    UnaryOp::Neg => [UnaryOp::Neg],
+    UnaryOp::Not => [UnaryOp::Not],
+    UnaryOp::Abs(_) => map(&modes(), |it| UnaryOp::Abs(it)),
+    UnaryOp::LeadingZeros => [UnaryOp::LeadingZeros],
+    UnaryOp::TrailingZeros => [UnaryOp::TrailingZeros],
+    UnaryOp::CountOnes => [UnaryOp::CountOnes],
+    UnaryOp::SwapBytes => [UnaryOp::SwapBytes],
+    UnaryOp::ReverseBits => [UnaryOp::ReverseBits],
+    UnaryOp::IsNan => [UnaryOp::IsNan],
+    UnaryOp::Canonical => [UnaryOp::Canonical],
+    UnaryOp::Sqrt(_) => map(&modes(), |it| UnaryOp::Sqrt(it)),
+    UnaryOp::ToWhole(..) => whole_ops(),
+});
+
+every!(binary_ops, BinaryOp, {
+    BinaryOp::Add(_) => map(&modes(), |it| BinaryOp::Add(it)),
+    BinaryOp::Sub(_) => map(&modes(), |it| BinaryOp::Sub(it)),
+    BinaryOp::Mul(_) => map(&modes(), |it| BinaryOp::Mul(it)),
+    BinaryOp::Div(_) => map(&modes(), |it| BinaryOp::Div(it)),
+    BinaryOp::Rem(_) => map(&modes(), |it| BinaryOp::Rem(it)),
+    BinaryOp::Min(_) => map(&modes(), |it| BinaryOp::Min(it)),
+    BinaryOp::Max(_) => map(&modes(), |it| BinaryOp::Max(it)),
+    BinaryOp::Minimum(_) => map(&modes(), |it| BinaryOp::Minimum(it)),
+    BinaryOp::Maximum(_) => map(&modes(), |it| BinaryOp::Maximum(it)),
+    BinaryOp::CopySign => [BinaryOp::CopySign],
+    BinaryOp::BitAnd => [BinaryOp::BitAnd],
+    BinaryOp::BitOr => [BinaryOp::BitOr],
+    BinaryOp::BitXor => [BinaryOp::BitXor],
+    BinaryOp::BitNand => [BinaryOp::BitNand],
+    BinaryOp::Shl(_) => map(&modes(), |it| BinaryOp::Shl(it)),
+    BinaryOp::Shr(_) => map(&modes(), |it| BinaryOp::Shr(it)),
+    BinaryOp::RotateLeft => [BinaryOp::RotateLeft],
+    BinaryOp::RotateRight => [BinaryOp::RotateRight],
+    BinaryOp::BitDeposit => [BinaryOp::BitDeposit],
+    BinaryOp::BitExtract => [BinaryOp::BitExtract],
+    BinaryOp::CarrylessMul => [BinaryOp::CarrylessMul],
+    BinaryOp::Eq => [BinaryOp::Eq],
+    BinaryOp::Ne => [BinaryOp::Ne],
+    BinaryOp::Lt => [BinaryOp::Lt],
+    BinaryOp::Le => [BinaryOp::Le],
+    BinaryOp::Gt => [BinaryOp::Gt],
+    BinaryOp::Ge => [BinaryOp::Ge],
+    BinaryOp::ThreeWay => [BinaryOp::ThreeWay],
+});
+
+every!(wide_ops, WideOp, {
+    WideOp::OverflowingAdd => [WideOp::OverflowingAdd],
+    WideOp::OverflowingSub => [WideOp::OverflowingSub],
+    WideOp::OverflowingMul => [WideOp::OverflowingMul],
+    WideOp::WideningMul => [WideOp::WideningMul],
+    WideOp::WideningCarrylessMul => [WideOp::WideningCarrylessMul],
+});
+
+fn map<T: Copy, U>(all: &[T], f: impl Fn(T) -> U) -> Vec<U> {
+    let mut mapped = Vec::new();
+    for &one in all {
+        mapped.push(f(one));
+    }
+    mapped
+}
+
+fn whole_ops() -> Vec<UnaryOp> {
+    let mut all = Vec::new();
+    for mode in modes() {
+        all.extend_from_slice(&map(&roundings(), |it| UnaryOp::ToWhole(mode, it)));
+    }
+    all
+}
+
+/// An operator, whose operands are a function's first parameters.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Operator {
+    Unary(UnaryOp),
+    Binary(BinaryOp),
+    MulAdd(Mode),
+    // A cast goes to the type of the row's result.
+    Cast,
+    TruncatingCast,
+    SaturatingCast,
+    BitCast,
+    RoundingCast(Mode),
+    ChooseBits,
+    Wide(WideOp),
+    FunnelShl,
+    FunnelShr,
+    Select,
+}
+
+/// What a row computes. All but the first are several operators, of which an optimizer could wrongly make one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Formula {
+    Single(Operator),
+    /// An operator on what another gives.
+    After(UnaryOp, Operator),
+    /// `a * b + c`, `a * b - c` and `c - a * b`. Each rounds twice.
+    MulThenAdd(Mode),
+    MulThenSub(Mode),
+    SubOfMul(Mode),
+    /// What `a * b` is off by. Only a `MulAdd` that rounds once gives that.
+    ErrorOfMul(Mode),
+    /// Whether the quotient times the divisor, plus the remainder, is the dividend, and the remainder is smaller than
+    /// the divisor.
+    DivisionHolds,
+}
+
+/// A row of the table.
+#[derive(Clone, PartialEq)]
+pub struct Row {
+    pub formula: Formula,
+    pub operands: Vec<Ty>,
+    /// A `Wide` has two.
+    pub results: Vec<Ty>,
+}
+
+/// Whether an rvalue only computes a scalar from others. It has a line for each variant, so a new one makes this fail
+/// to compile.
+fn is_scalar_operator(rvalue: &Rvalue<'_>) -> bool {
+    match rvalue {
+        Rvalue::Unary(..)
+        | Rvalue::Binary(..)
+        | Rvalue::MulAdd(..)
+        | Rvalue::Cast(..)
+        | Rvalue::TruncatingCast(..)
+        | Rvalue::SaturatingCast(..)
+        | Rvalue::BitCast(..)
+        | Rvalue::RoundingCast(..)
+        | Rvalue::ChooseBits(..) => true,
+        Rvalue::Intrinsic(intrinsic, _) => is_scalar_intrinsic(intrinsic),
+        // A copy, and what is about aggregates, memory, types, functions and statics.
+        Rvalue::Operand(_)
+        | Rvalue::Construct(..)
+        | Rvalue::Extract(..)
+        | Rvalue::VariantOf(_)
+        | Rvalue::Load(_)
+        | Rvalue::AddressOf(_)
+        | Rvalue::VariantAt(_)
+        | Rvalue::SizeOf(_)
+        | Rvalue::AlignOf(_)
+        | Rvalue::SizeFrom(_)
+        | Rvalue::AlignFrom(_)
+        | Rvalue::ConstValue(_)
+        | Rvalue::IsSame(..)
+        | Rvalue::FunctionPointer(_)
+        | Rvalue::CFunctionPointer(_)
+        | Rvalue::TablePointer(_)
+        | Rvalue::StaticPointer(_)
+        | Rvalue::ThreadLocalPointer(_) => false,
+    }
+}
+
+fn is_scalar_intrinsic(intrinsic: &Intrinsic<'_>) -> bool {
+    match intrinsic {
+        Intrinsic::Wide(..) | Intrinsic::FunnelShl | Intrinsic::FunnelShr | Intrinsic::Select(_) => true,
+        // Copies of values of any type, and what is about pointers, memory, threads and the system.
+        Intrinsic::Repeat(_)
+        | Intrinsic::BlackBox(_)
+        | Intrinsic::Transmute(..)
+        | Intrinsic::Prefetch
+        | Intrinsic::SpinLoop
+        | Intrinsic::Offset
+        | Intrinsic::Distance
+        | Intrinsic::Addr
+        | Intrinsic::WithAddr
+        | Intrinsic::ExposeProvenance
+        | Intrinsic::WithExposedProvenance
+        | Intrinsic::MapPages
+        | Intrinsic::UnmapPages
+        | Intrinsic::AtomicLoad(..)
+        | Intrinsic::AtomicStore(..)
+        | Intrinsic::Swap(..)
+        | Intrinsic::CompareExchange(..)
+        | Intrinsic::Fetch(..)
+        | Intrinsic::Fence
+        | Intrinsic::Spawn
+        | Intrinsic::Wait
+        | Intrinsic::Wake
+        | Intrinsic::SystemCall(_)
+        | Intrinsic::RemapPages => false,
+    }
+}
+
+fn unsigned(ty: Ty) -> Ty {
+    match ty {
+        Ty::Usize | Ty::Isize => Ty::Int(IntTy::U64),
+        Ty::Int(int) => Ty::Int(match int {
+            IntTy::U8 | IntTy::I8 => IntTy::U8,
+            IntTy::U16 | IntTy::I16 => IntTy::U16,
+            IntTy::U32 | IntTy::I32 => IntTy::U32,
+            IntTy::U64 | IntTy::I64 => IntTy::U64,
+            IntTy::U128 | IntTy::I128 => IntTy::U128,
+        }),
+        other => other,
+    }
+}
+
+fn format_of(ty: Ty) -> Option<Format> {
+    match ty {
+        Ty::Float(format) | Ty::MaybeNan(format) => Some(format),
+        _ => None,
+    }
+}
+
+/// The type of what arithmetic on these gives. Of floats it is a `maybe_nan` if one of them is, but `AnyNan` chooses
+/// the bits.
+fn arithmetic_result(mode: Mode, operands: &[Ty]) -> Ty {
+    let Some(format) = format_of(operands[0]) else {
+        return operands[0];
+    };
+    if mode != Mode::AnyNan && operands.contains(&Ty::MaybeNan(format)) {
+        Ty::MaybeNan(format)
+    } else {
+        Ty::Float(format)
+    }
+}
+
+fn unary_result(op: UnaryOp, operand: Ty) -> Ty {
+    match op {
+        UnaryOp::IsNan => Ty::Bool,
+        UnaryOp::Canonical => arithmetic_result(Mode::AnyNan, &[operand]),
+        UnaryOp::Sqrt(mode) | UnaryOp::ToWhole(mode, _) => arithmetic_result(mode, &[operand]),
+        _ => operand,
+    }
+}
+
+fn binary_result(op: BinaryOp, operands: &[Ty]) -> Ty {
+    match op {
+        BinaryOp::Eq | BinaryOp::Ne | BinaryOp::Lt | BinaryOp::Le | BinaryOp::Gt | BinaryOp::Ge => Ty::Bool,
+        BinaryOp::ThreeWay => Ty::Int(IntTy::I8),
+        BinaryOp::Add(mode)
+        | BinaryOp::Sub(mode)
+        | BinaryOp::Mul(mode)
+        | BinaryOp::Div(mode)
+        | BinaryOp::Rem(mode)
+        | BinaryOp::Min(mode)
+        | BinaryOp::Max(mode)
+        | BinaryOp::Minimum(mode)
+        | BinaryOp::Maximum(mode) => arithmetic_result(mode, operands),
+        _ => operands[0],
+    }
+}
+
+fn wide_results(op: WideOp, operand: Ty) -> Vec<Ty> {
+    match op {
+        WideOp::OverflowingAdd | WideOp::OverflowingSub | WideOp::OverflowingMul => vec![operand, Ty::Bool],
+        WideOp::WideningMul | WideOp::WideningCarrylessMul => vec![unsigned(operand), operand],
+    }
+}
+
+impl Operator {
+    /// Writes the operator into a function, on operands of these types.
+    pub fn write(self, code: &mut Code, types: &[Ty], operands: &[Operand], result: Ty) -> Operand {
+        let (ty, a) = (types[0], operands[0]);
+        let rvalue = match self {
+            Operator::Unary(op) => Rvalue::Unary(op, ty, a),
+            Operator::Binary(op) => Rvalue::Binary(op, ty, a, operands[1]),
+            Operator::MulAdd(mode) => Rvalue::MulAdd(mode, ty, a, operands[1], operands[2]),
+            Operator::Cast => Rvalue::Cast(ty, result, a),
+            Operator::TruncatingCast => Rvalue::TruncatingCast(ty, result, a),
+            Operator::SaturatingCast => Rvalue::SaturatingCast(ty, result, a),
+            Operator::BitCast => Rvalue::BitCast(ty, result, a),
+            Operator::RoundingCast(mode) => Rvalue::RoundingCast(mode, ty, result, a),
+            Operator::ChooseBits => Rvalue::ChooseBits(format_of(ty).unwrap_or(Format::Binary64), a),
+            Operator::Wide(op) => Rvalue::Intrinsic(Intrinsic::Wide(op, result), List::new(operands)),
+            Operator::FunnelShl => Rvalue::Intrinsic(Intrinsic::FunnelShl, List::new(operands)),
+            Operator::FunnelShr => Rvalue::Intrinsic(Intrinsic::FunnelShr, List::new(operands)),
+            Operator::Select => Rvalue::Intrinsic(Intrinsic::Select(result), List::new(operands)),
+        };
+        assert!(is_scalar_operator(&rvalue), "every operator of the table is on scalars");
+        code.compute(result, rvalue)
+    }
+}
+
+/// What a type is called in the names of rows.
+pub fn type_name(ty: Ty) -> &'static str {
+    match ty {
+        Ty::Bool => "bool",
+        Ty::Usize => "usize",
+        Ty::Isize => "isize",
+        Ty::RawPointer => "raw",
+        Ty::NonNull => "nonnull",
+        Ty::Int(IntTy::U8) => "u8",
+        Ty::Int(IntTy::U16) => "u16",
+        Ty::Int(IntTy::U32) => "u32",
+        Ty::Int(IntTy::U64) => "u64",
+        Ty::Int(IntTy::U128) => "u128",
+        Ty::Int(IntTy::I8) => "i8",
+        Ty::Int(IntTy::I16) => "i16",
+        Ty::Int(IntTy::I32) => "i32",
+        Ty::Int(IntTy::I64) => "i64",
+        Ty::Int(IntTy::I128) => "i128",
+        Ty::Float(Format::Binary32) => "f32",
+        Ty::Float(Format::Binary64) => "f64",
+        Ty::MaybeNan(Format::Binary32) => "maybe_f32",
+        Ty::MaybeNan(Format::Binary64) => "maybe_f64",
+        Ty::Unit | Ty::Term(_) => panic!("no operand has this type"),
+    }
+}
+
+fn operator_name(operator: Operator) -> String {
+    let name = match operator {
+        Operator::Unary(op) => format!("{op:?}"),
+        Operator::Binary(op) => format!("{op:?}"),
+        Operator::Wide(op) => format!("{op:?}"),
+        other => format!("{other:?}"),
+    };
+    name.replace(", ", ",")
+}
+
+impl Row {
+    /// Its formula, the types of its operands and those of its results, such as `Add(Strict) u32,u32 u32`.
+    pub fn name(&self) -> String {
+        let formula = match self.formula {
+            Formula::Single(operator) => operator_name(operator),
+            Formula::After(op, operator) => format!("{op:?}({})", operator_name(operator)),
+            other => format!("{other:?}"),
+        };
+        let names = |types: &[Ty]| map(types, |it| type_name(it)).join(",");
+        format!("{formula} {} {}", names(&self.operands), names(&self.results))
+    }
+}
+
+fn single(operator: Operator, operands: &[Ty], results: Vec<Ty>) -> Row {
+    Row {
+        formula: Formula::Single(operator),
+        operands: operands.to_vec(),
+        results,
+    }
+}
+
+/// Every operator on every combination of types that could be meant for it.
+fn candidates() -> Vec<Row> {
+    let (types, mut rows) = (scalars(), Vec::new());
+
+    for &a in &types {
+        for op in unary_ops() {
+            rows.push(single(Operator::Unary(op), &[a], vec![unary_result(op, a)]));
+        }
+        rows.push(single(
+            Operator::ChooseBits,
+            &[a],
+            vec![arithmetic_result(Mode::AnyNan, &[a])],
+        ));
+
+        for &to in &types {
+            for cast in [
+                Operator::Cast,
+                Operator::TruncatingCast,
+                Operator::SaturatingCast,
+                Operator::BitCast,
+            ] {
+                rows.push(single(cast, &[a], vec![to]));
+            }
+            for mode in modes() {
+                rows.push(single(Operator::RoundingCast(mode), &[a], vec![to]));
+            }
+        }
+
+        for &b in &types {
+            for op in binary_ops() {
+                rows.push(single(Operator::Binary(op), &[a, b], vec![binary_result(op, &[a, b])]));
+            }
+            for op in wide_ops() {
+                // The interpreter takes the last two only if they have the type of the first.
+                for more in [vec![], vec![Ty::Bool], vec![a, a]] {
+                    rows.push(single(
+                        Operator::Wide(op),
+                        &[&[a, b], more.as_slice()].concat(),
+                        wide_results(op, a),
+                    ));
+                }
+            }
+            for &c in &types {
+                for mode in modes() {
+                    rows.push(single(
+                        Operator::MulAdd(mode),
+                        &[a, b, c],
+                        vec![arithmetic_result(mode, &[a, b, c])],
+                    ));
+                }
+                rows.push(single(Operator::FunnelShl, &[a, b, c], vec![a]));
+                rows.push(single(Operator::FunnelShr, &[a, b, c], vec![a]));
+                rows.push(single(Operator::Select, &[c, a, b], vec![a]));
+            }
+        }
+    }
+    rows
+}
+
+/// Rows of several operators, for each format.
+fn chains(rows: &mut Vec<Row>) {
+    for format in formats() {
+        for (mode, ty) in [(Mode::AnyNan, Ty::Float(format)), (Mode::Strict, Ty::MaybeNan(format))] {
+            let mut add = |formula, count: usize, result| {
+                rows.push(Row {
+                    formula,
+                    operands: vec![ty; count],
+                    results: vec![result],
+                })
+            };
+            add(Formula::MulThenAdd(mode), 3, ty);
+            add(Formula::MulThenSub(mode), 3, ty);
+            add(Formula::SubOfMul(mode), 3, ty);
+            add(Formula::ErrorOfMul(mode), 2, ty);
+            for op in [UnaryOp::Canonical, UnaryOp::IsNan] {
+                let result = unary_result(op, ty);
+                let mut after = |operator, count| add(Formula::After(op, operator), count, result);
+                after(Operator::Unary(UnaryOp::Sqrt(mode)), 1);
+                for rounding in roundings() {
+                    after(Operator::Unary(UnaryOp::ToWhole(mode, rounding)), 1);
+                }
+                for binary in [
+                    BinaryOp::Add(mode),
+                    BinaryOp::Sub(mode),
+                    BinaryOp::Mul(mode),
+                    BinaryOp::Div(mode),
+                    BinaryOp::Rem(mode),
+                    BinaryOp::Min(mode),
+                    BinaryOp::Max(mode),
+                    BinaryOp::Minimum(mode),
+                    BinaryOp::Maximum(mode),
+                ] {
+                    after(Operator::Binary(binary), 2);
+                }
+                after(Operator::MulAdd(mode), 3);
+            }
+        }
+    }
+    for int in [IntTy::U128, IntTy::I128] {
+        rows.push(Row {
+            formula: Formula::DivisionHolds,
+            operands: vec![Ty::Int(int); 2],
+            results: vec![Ty::Bool],
+        });
+    }
+}
+
+/// All rows, in an order that is always the same.
+pub fn rows() -> Vec<Row> {
+    let mut rows = Vec::new();
+    for row in candidates() {
+        if program::has_meaning(&row) {
+            rows.push(row);
+        }
+    }
+    chains(&mut rows);
+    rows
+}

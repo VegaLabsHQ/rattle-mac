@@ -1,0 +1,24 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified by VegaLabs from `rattle/tests/arrays/large/src/main.rt` of the official source (ORIGINS.md).
+
+//! Statics with more elements than MIR could list. Those of the official test have 3.3 GiB, and macOS starts no program with more than
+//! 1,984 MiB.
+
+#![dialect(Rust)]
+
+static ZEROS: [[u8; 1 << 20]; 1 << 10] = [[0; 1 << 20]; 1 << 10];
+static EMPTY: [Option<u8>; 1 << 27] = [None; 1 << 27];
+static ONES: [u8; 1 << 25] = [1; 1 << 25];
+static NOTHING: [[u8; 0]; 1 << 31] = [[1; 0]; 1 << 31];
+
+/// An index that is only known as the program runs, so that no compiler leaves out the rest.
+fn last(count: usize) -> usize {
+    std::hint::black_box(count) - 1
+}
+
+fn main() -> u8 {
+    let nothing: &[[u8; 0]] = &NOTHING;
+    let forty = nothing.len().trailing_zeros() as u8 + 9;
+    forty + ZEROS[last(1 << 10)][last(1 << 20)] + ONES[last(1 << 25)] + EMPTY[last(1 << 27)].unwrap_or(1)
+}

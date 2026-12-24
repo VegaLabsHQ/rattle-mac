@@ -1,0 +1,5 @@
+# Only stable options are set.
+edition = "2024"
+style_edition = "2024"
+newline_style = "Unix"
+use_field_init_shorthand = true

@@ -1,0 +1,8 @@
+{
+  "id": "mac-window",
+  "command": ["node", "probes/mac/run.ts"],
+  "tiers": { "adoption": ["window", "--minutes", "30"] },
+  "seconds": 2400,
+  "quiet": true,
+  "inputs": ["Cargo.toml", "Cargo.lock", "chain/", "patches/", "pins/", "probes/lib/", "probes/mac/", "runtime/", "translate/", "vrc/"]
+}

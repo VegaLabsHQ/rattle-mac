@@ -1,0 +1,339 @@
+Changes for the tests of AnTT on macOS. Only `judge/proof/antt.ts` applies this, after `patches/antt-macos.patch`. The library that the
+compiler links is built without it. It has no second kernel, and only asks antt-meter how much memory is left, which this doesn't change.
+
+- kernels/proved/store/src/raw.rs: the second kernel gave `mmap` the flags of Linux by their numbers, so it got no memory. It also gave
+  memory back by an advice that has no such effect on macOS.
+- crates/antt-core/src/lib.rs: with the numbers of macOS the second kernel runs there, so it is no longer refused. What it does when a
+  limit leaves it no room (`NoRoom`) can still only be tested on Linux.
+- crates/antt-process-sys, crates/antt-meter, Cargo.lock: `--process-memory` did nothing without /proc. It now asks macOS how much memory
+  the process holds. Its tests in antt-meter and in crates/antt/tests/cli_process_memory.rs run on macOS too.
+- crates/antt-elab/src/tests/mod.rs, crates/antt/tests/exact_split_confirmation_cost.rs: tests that bound the time of some work took the
+  processor time of a thread from /proc, and the time on the clock without it. That one grows with what else the computer does.
+- crates/antt-elab/src/artifact.rs: the test of the stamp by which the cache tells one build from another. `patches/antt-macos.patch`
+  gives macOS such a stamp, so it runs there too. That patch also adds a crate to those whose sources the stamp covers.
+- crates/antt/tests/a_long_list_is_admitted.rs, crates/antt/tests/nesting_floor_tool.rs: they need nothing of Linux. Their limits were
+  measured on x86-64, and hold on ARM64 too.
+
+diff --git a/antt/Cargo.lock b/antt/Cargo.lock
+index 100ec9b..26ad3d2 100644
+--- a/antt/Cargo.lock
++++ b/antt/Cargo.lock
+@@ -140,6 +140,9 @@ version = "0.0.0"
+ [[package]]
+ name = "antt-meter"
+ version = "0.0.0"
++dependencies = [
++ "antt-process-sys",
++]
+ 
+ [[package]]
+ name = "antt-native"
+diff --git a/antt/crates/antt/tests/a_long_list_is_admitted.rs b/antt/crates/antt/tests/a_long_list_is_admitted.rs
+index bacd459..d9aa035 100644
+--- a/antt/crates/antt/tests/a_long_list_is_admitted.rs
++++ b/antt/crates/antt/tests/a_long_list_is_admitted.rs
+@@ -5,7 +5,7 @@
+ //! the elaborator holds frames for each. A front end may write a static array as such a list,
+ //! of up to 140,000 cells, which 1,024 MiB hold at 7,669 bytes a cell; and its build has larger frames than antt's own release build.
+ //! A cell took 4,737 bytes in the tests' profile.
+-#![cfg(target_os = "linux")] // measured on x86-64 Linux
++#![cfg(any(target_os = "linux", target_os = "macos"))] // measured on x86-64 Linux
+ 
+ use antt_elab::session::{CheckOptions, check_file_with};
+ 
+diff --git a/antt/crates/antt/tests/cli_process_memory.rs b/antt/crates/antt/tests/cli_process_memory.rs
+index e172c73..f82ae19 100644
+--- a/antt/crates/antt/tests/cli_process_memory.rs
++++ b/antt/crates/antt/tests/cli_process_memory.rs
+@@ -6,7 +6,7 @@
+ //! exit status 3, whichever part of antt holds the memory. No time is asserted, and nothing turns on
+ //! how soon the watching thread runs: each text needs several times SIZE, and would hold it for
+ //! seconds or minutes.
+-#![cfg(target_os = "linux")]
++#![cfg(any(target_os = "linux", target_os = "macos"))]
+ 
+ mod common;
+ 
+diff --git a/antt/crates/antt/tests/exact_split_confirmation_cost.rs b/antt/crates/antt/tests/exact_split_confirmation_cost.rs
+index 46ba345..3438c1f 100644
+--- a/antt/crates/antt/tests/exact_split_confirmation_cost.rs
++++ b/antt/crates/antt/tests/exact_split_confirmation_cost.rs
+@@ -11,8 +11,15 @@ use std::time::{Duration, Instant};
+ 
+ use antt_elab::session::{Status, check_file};
+ 
+-/// The processor time this thread has used, where `/proc` reports it. Unlike the wall clock it
++/// The processor time this thread has used, where the system reports it. Unlike the wall clock it
+ /// stands still while the thread waits its turn on a busy machine.
++#[cfg(target_os = "macos")]
++fn on_cpu() -> Option<Duration> {
++    antt_process_sys::thread_time()
++}
++
++/// The same, from `/proc`.
++#[cfg(not(target_os = "macos"))]
+ fn on_cpu() -> Option<Duration> {
+     let line = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+     Some(Duration::from_nanos(
+diff --git a/antt/crates/antt/tests/nesting_floor_tool.rs b/antt/crates/antt/tests/nesting_floor_tool.rs
+index 40891a5..b9f04c5 100644
+--- a/antt/crates/antt/tests/nesting_floor_tool.rs
++++ b/antt/crates/antt/tests/nesting_floor_tool.rs
+@@ -6,7 +6,7 @@
+ //!
+ //! The tool writes antt text of its own, and reads antt's exit statuses and one line of its output. So a change to antt's
+ //! syntax or messages that breaks those is seen here too.
+-#![cfg(target_os = "linux")] // the depths were measured on x86-64 Linux
++#![cfg(any(target_os = "linux", target_os = "macos"))] // the depths were measured on x86-64 Linux
+ 
+ mod common;
+ 
+diff --git a/antt/crates/antt-core/src/lib.rs b/antt/crates/antt-core/src/lib.rs
+index 6094230..a243928 100644
+--- a/antt/crates/antt-core/src/lib.rs
++++ b/antt/crates/antt-core/src/lib.rs
+@@ -240,8 +240,8 @@ fn begin(asked: &Asked, stack: StackBudget, kernel: &str, more: More) -> Result<
+         let set = NativeRegistry::new(antt_native::ALL).select(natives);
+         g = g.with_natives(set.map_err(|e| (2, in_words(&e).to_string()))?);
+     }
+-    if kernel == "proved" && !cfg!(target_os = "linux") {
+-        let why = "the proved kernel runs on Linux alone; use --kernel new";
++    if kernel == "proved" && !cfg!(any(target_os = "linux", target_os = "macos")) {
++        let why = "the proved kernel runs on Linux and macOS alone; use --kernel new";
+         return Err((2, why.into()));
+     }
+     // (the kernels bind operations by their numbers)
+diff --git a/antt/crates/antt-elab/src/artifact.rs b/antt/crates/antt-elab/src/artifact.rs
+index 6724719..83eab39 100644
+--- a/antt/crates/antt-elab/src/artifact.rs
++++ b/antt/crates/antt-elab/src/artifact.rs
+@@ -6501,7 +6501,7 @@ mod header_tests {
+     /// The build's stamp joins a hash of the sources with the executable's build id, and
+     /// the hash covers this crate and the workspace crates it depends on, as `build.rs` reads
+     /// them off the manifests: a new one changes this list, to be renewed knowingly.
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "macos"))]
+     #[test]
+     fn the_build_stamp_names_sources_and_executable() {
+         let (stamp, unidentified) = build_stamp();
+@@ -6519,7 +6519,7 @@ mod header_tests {
+         assert!(kernel_id().ends_with(stamp.as_str()));
+         assert_eq!(
+             SOURCE_STAMP_CRATES,
+-            "antt-appendvec,antt-bytes,antt-elab,antt-formats,antt-ide,antt-judge,antt-matches,antt-refiner,antt-tactics,antt-terms,antt-text,antt-tree,antt-values",
++            "antt-appendvec,antt-bytes,antt-elab,antt-formats,antt-ide,antt-judge,antt-matches,antt-process-sys,antt-refiner,antt-tactics,antt-terms,antt-text,antt-tree,antt-values",
+             "the crates build.rs hashed: this crate and its workspace dependencies, transitively, by the manifests"
+         );
+     }
+diff --git a/antt/crates/antt-elab/src/tests/mod.rs b/antt/crates/antt-elab/src/tests/mod.rs
+index 52ce5c6..feb1f68 100644
+--- a/antt/crates/antt-elab/src/tests/mod.rs
++++ b/antt/crates/antt-elab/src/tests/mod.rs
+@@ -368,7 +368,7 @@ pub(crate) const KERNELS_WORDS: &str = "vin: under r = 0 the B-component differs
+ 
+ /// A stopwatch for tests that bound what a piece of work costs. It counts the processor time the
+ /// calling thread has used (Linux: the first number of `/proc/thread-self/schedstat`, nanoseconds,
+-/// up to a millisecond or so behind), and what threads started through [`with_large_stack`] used
++/// up to a millisecond or so behind; macOS: the thread's own clock), and what threads started through [`with_large_stack`] used
+ /// on its behalf; work on any other thread is NOT counted. Unlike the wall clock it stands still
+ /// while a thread waits its turn on a busy machine. Time tens of milliseconds or more: a shorter
+ /// span can read as zero. Where the file does not exist the stopwatch reads the wall clock.
+@@ -382,6 +382,12 @@ thread_local! {
+     static ON_ITS_BEHALF: std::cell::Cell<std::time::Duration> = const { std::cell::Cell::new(std::time::Duration::ZERO) };
+ }
+ 
++#[cfg(target_os = "macos")]
++fn used_so_far() -> Option<std::time::Duration> {
++    Some(antt_process_sys::thread_time()? + ON_ITS_BEHALF.get())
++}
++
++#[cfg(not(target_os = "macos"))]
+ fn used_so_far() -> Option<std::time::Duration> {
+     let line = std::fs::read_to_string("/proc/thread-self/schedstat").ok()?;
+     let nanos = line.split_whitespace().next()?.parse().ok()?;
+diff --git a/antt/crates/antt-meter/Cargo.toml b/antt/crates/antt-meter/Cargo.toml
+index 00aad67..32b546c 100644
+--- a/antt/crates/antt-meter/Cargo.toml
++++ b/antt/crates/antt-meter/Cargo.toml
+@@ -7,5 +7,9 @@ name = "antt-meter"
+ edition.workspace = true
+ publish.workspace = true
+ 
++# macOS has no /proc
++[target.'cfg(target_os = "macos")'.dependencies]
++antt-process-sys = { path = "../antt-process-sys" }
++
+ [lints]
+ workspace = true
+diff --git a/antt/crates/antt-meter/src/lib.rs b/antt/crates/antt-meter/src/lib.rs
+index b7b4646..9bf1c64 100644
+--- a/antt/crates/antt-meter/src/lib.rs
++++ b/antt/crates/antt-meter/src/lib.rs
+@@ -14,10 +14,11 @@
+ //! A program that links antt and runs its work by `antt_terms::with_large_stack` calls [`run`] in its
+ //! place.
+ //!
+-//! Linux alone ([`resident`]): elsewhere nothing is watched.
++//! Linux and macOS alone ([`resident`]): elsewhere nothing is watched. On macOS there is no limit unless one is given.
+ #![forbid(unsafe_code)]
+ 
+ use std::fs::File;
++#[cfg(not(target_os = "macos"))]
+ use std::io::Read;
+ use std::path::Path;
+ #[cfg(test)]
+@@ -60,6 +61,13 @@ impl Hold {
+ 
+ /// The bytes of memory that this process holds resident, if the system says.
+ /// It allocates nothing and takes no lock, so a host's `fork` on another thread cannot catch it holding one.
++#[cfg(target_os = "macos")]
++pub fn resident() -> Option<u64> {
++    antt_process_sys::footprint()
++}
++
++/// The same, elsewhere.
++#[cfg(not(target_os = "macos"))]
+ pub fn resident() -> Option<u64> {
+     let mut text = [0u8; 4096];
+     let n = (std::fs::File::open("/proc/self/status")
+@@ -306,7 +314,7 @@ mod tests {
+ 
+     /// A test holds this lock while it relies on [`resident`] or changes it by tens of MB. All the tests here run in one process
+     /// and [`resident`] counts them all, so memory that one takes or frees between another's two readings spoils its sums.
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "macos"))]
+     fn alone_with_what_is_resident() -> std::sync::MutexGuard<'static, ()> {
+         static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+         ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner)
+@@ -421,7 +429,7 @@ mod tests {
+     /// until the thread in [`run`] that watches the limit (the waiter) reaches [`Hold::during`], or `over` has been called, and
+     /// then for one fixed sleep. A busy machine cannot fail a sound hold, unless the waiter gets no processor for all of the `TURNS` sleeps.
+     #[test]
+-    #[cfg(target_os = "linux")]
++    #[cfg(any(target_os = "linux", target_os = "macos"))]
+     fn what_is_held_is_finished_before_the_process_is_given_up() {
+         use std::sync::atomic::{AtomicU8, Ordering::SeqCst};
+         const NOT_BEGUN: u8 = 0;
+@@ -435,7 +443,7 @@ mod tests {
+         let (sees, writes) = (state.clone(), state);
+         let (finds, asks) = (over_found.clone(), over_found.clone());
+         let over = move |_| finds.store(sees.load(SeqCst), SeqCst);
+-        let limit = resident().expect("Linux says") + (32 << 20);
++        let limit = resident().expect("the system says") + (32 << 20);
+         let done = run(Builder::new(), limit, over, move |hold: Hold| {
+             hold.during(|| {
+                 writes.store(WRITING, SeqCst);
+diff --git a/antt/crates/antt-process-sys/src/lib.rs b/antt/crates/antt-process-sys/src/lib.rs
+index f4587e8..a7163e1 100644
+--- a/antt/crates/antt-process-sys/src/lib.rs
++++ b/antt/crates/antt-process-sys/src/lib.rs
+@@ -103,6 +103,32 @@ pub fn pid_alive(pid: u32) -> bool {
+     r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+ }
+ 
++/// The bytes of memory that this process holds, as macOS counts them against a limit on a process. Unlike the resident
++/// size, this includes what macOS has compressed.
++#[cfg(target_os = "macos")]
++pub fn footprint() -> Option<u64> {
++    let mut info = std::mem::MaybeUninit::<libc::rusage_info_v0>::uninit();
++    // SAFETY: for this flavor the call writes one `rusage_info_v0`, or nothing if it fails.
++    let failed = unsafe {
++        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V0, info.as_mut_ptr().cast())
++    };
++    // SAFETY: it did not fail, so all of it is written.
++    (failed == 0).then(|| unsafe { info.assume_init() }.ri_phys_footprint)
++}
++
++/// The processor time that the calling thread has used.
++#[cfg(target_os = "macos")]
++pub fn thread_time() -> Option<std::time::Duration> {
++    let mut time = libc::timespec {
++        tv_sec: 0,
++        tv_nsec: 0,
++    };
++    // SAFETY: the call writes one `timespec`.
++    let failed = unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &raw mut time) };
++    let (seconds, nanos) = (time.tv_sec.try_into().ok()?, time.tv_nsec.try_into().ok()?);
++    (failed == 0).then(|| std::time::Duration::new(seconds, nanos))
++}
++
+ /// The running executable's `LC_UUID`, which the linker makes by hashing what it writes. This reads the header that is
+ /// mapped into the process, and no file, so it is right even after a rebuild has put another file at the same path.
+ #[cfg(target_os = "macos")]
+diff --git a/antt/kernels/proved/store/src/raw.rs b/antt/kernels/proved/store/src/raw.rs
+index 352763a..13beedd 100644
+--- a/antt/kernels/proved/store/src/raw.rs
++++ b/antt/kernels/proved/store/src/raw.rs
+@@ -60,14 +60,22 @@ pub struct Cells {
+ unsafe extern "C" {
+     fn mmap(at: usize, len: usize, prot: i32, flags: i32, fd: i32, offset: i64) -> usize;
+     fn munmap(at: usize, len: usize) -> i32;
++    #[cfg(not(target_os = "macos"))]
+     fn madvise(at: usize, len: usize, advice: i32) -> i32;
+ }
+ 
++/// Memory that is private, anonymous and not reserved.
++const FRESH: i32 = if cfg!(target_os = "macos") {
++    0x1042
++} else {
++    0x4022
++};
++
+ /// Fresh memory at that address, or anywhere if it is 0. It replaces no mapping.
+ fn map(at: usize, len: usize) -> Option<usize> {
+-    // read and write; private, anonymous, not reserved
++    // read and write
+     // SAFETY: the address is a hint, so nothing that is mapped moves.
+-    let base = unsafe { mmap(at, len, 3, 0x4022, -1, 0) };
++    let base = unsafe { mmap(at, len, 3, FRESH, -1, 0) };
+     if base != usize::MAX && (at != 0 && base != at || (base + len) >> 48 != 0) {
+         // SAFETY: it was made just now.
+         unsafe { munmap(base, len) };
+@@ -77,11 +85,38 @@ fn map(at: usize, len: usize) -> Option<usize> {
+ }
+ 
+ /// Asks for large pages past the first 8 MiB.
++#[cfg(any(miri, not(target_os = "macos")))]
+ fn large_pages(a: &Arena) {
+     // SAFETY: the range is within the mapping, or empty, and this advice changes no byte.
+     unsafe { madvise(a.base + (1 << 23), a.size.saturating_sub(1 << 23), 14) };
+ }
+ 
++/// macOS has no such advice.
++#[cfg(all(not(miri), target_os = "macos"))]
++fn large_pages(_: &Arena) {}
++
++/// Gives the memory of these pages back to the system. They can be written again.
++///
++/// # Safety
++/// They are within one mapping of `map`, and nothing in them is read any more.
++#[cfg(any(miri, not(target_os = "macos")))]
++unsafe fn give_back(at: usize, len: usize) {
++    // SAFETY: the caller's.
++    unsafe { madvise(at, len, 4) };
++}
++
++/// The same. After an advice, macOS still counts the pages as memory of the process, so new ones are mapped over them.
++///
++/// # Safety
++/// They are within one mapping of `map`, and nothing in them is read any more.
++#[cfg(all(not(miri), target_os = "macos"))]
++unsafe fn give_back(at: usize, len: usize) {
++    const FIXED: i32 = 0x10;
++    // SAFETY: the caller's. This replaces no other pages.
++    let new = unsafe { mmap(at, len, 3, FRESH | FIXED, -1, 0) };
++    assert!(new == at, "the system maps no memory over a mapping of ours");
++}
++
+ /// # Safety
+ /// No node of the arena may be read after `reset` or its drop.
+ pub unsafe fn reserve(lasting: bool, bytes: usize) -> (Arena, Cells) {
+@@ -149,7 +184,7 @@ pub fn reset(a: &mut Arena, c: &mut Cells, bytes: usize) {
+         a.size = KEPT;
+     } else if used(a) > KEPT {
+         // SAFETY: the same.
+-        unsafe { madvise(a.base + KEPT, used(a) - KEPT, 4) };
++        unsafe { give_back(a.base + KEPT, used(a) - KEPT) };
+     }
+     a.limit = bytes.min(a.most);
+     (a.next, a.end, c.from, c.clean) = (a.base, a.base + bytes.min(a.size), a.base, a.base);

@@ -1,0 +1,12 @@
+{
+  "seed": "900001",
+  "program": null,
+  "rootCause": "The translator copies the body of a with_witness for each table of its trait, so the copies of a scope inside another one multiply, so a program with some dozens of types needs more memory than the translator may have, or gives more than a gigabyte of IR",
+  "class": "nested-scope-copies",
+  "component": "translate/src/body.rs",
+  "foundBy": "mir",
+  "fix": null,
+  "test": null,
+  "severity": 2,
+  "state": "open"
+}

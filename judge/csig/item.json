@@ -1,0 +1,8 @@
+{
+  "id": "csig",
+  "command": ["node", "judge/csig/run.ts"],
+  "tiers": { "quick": ["--count", "200"], "change": ["--count", "2000"], "adoption": ["--count", "100000"] },
+  "seconds": 900,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "antt-link/", "chain/", "patches/", "pins/", "runtime/", "translate/", "vrc/config/"]
+}

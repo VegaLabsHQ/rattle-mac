@@ -1,0 +1,8 @@
+{
+  "id": "kernels",
+  "command": ["node", "judge/kernels/run.ts"],
+  "tiers": { "change": ["--checksums"], "adoption": ["--checksums"] },
+  "seconds": 600,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "antt-link/", "chain/", "patches/", "pins/", "runtime/", "translate/", "vrc/"]
+}

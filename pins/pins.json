@@ -1,0 +1,57 @@
+{
+  "format": 1,
+  "official": {
+    "repository": "https://github.com/anthropics/rattle",
+    "commit": "3237c1496bb7566637d2bacf51c67d8c984d4e56",
+    "tree": "9493ee9075eac51400db09d3dbdb5c37357a0a0f"
+  },
+  "compiler": {
+    "sha256": "f33002fbf311d44a0c1d4df229dbcbed5bdb06e401a992fb12f615fdc35747e0",
+    "size": 111869920
+  },
+  "patched": {
+    "sourceHash": "381b5a679942b796"
+  },
+  "pack": {
+    "repository": "VegaLabsHQ/rattle-bootstrap",
+    "release": "reference-9493ee9075",
+    "archive": {
+      "name": "rattle-reference-9493ee9075.tar.xz",
+      "size": 170714928,
+      "sha256": "8c5ec8bab656018051b3bd75be5cc542c8e2d59bd3bc408dffca25642e95b1e4",
+      "list": "cc9dda19c1387e4474f4f76663f7cd72c4de4816853128155b0bc06c61ab7081"
+    }
+  },
+  "tools": {
+    "clang": "clang-2100.1.1.101",
+    "xcode": "26.6 (17F113)",
+    "ld": "ld-1267",
+    "sdk": "26.5",
+    "llvm": "23.1.1",
+    "rustc": "1.99.0",
+    "nightly": "nightly-2026-08-15",
+    "minimumMacos": "14.4"
+  },
+  "apple": {
+    "files": 40172,
+    "sha256": "a73b70d0e8d30fef9c5d9a450661846fea5995e819008704ca6e0c9815982bed"
+  },
+  "ios": {
+    "files": 17399,
+    "sha256": "6f5c5b7d5ae4fe64e958fc45d53d2d9c7726c189b74aec6faf8f33b4c72e2fba"
+  },
+  "mirror": {
+    "repository": "VegaLabsHQ/rattle-mac",
+    "release": "source-9493ee9075",
+    "bundle": {
+      "name": "rattle-3237c1496b.bundle",
+      "size": 154493684,
+      "sha256": "2c8f90cc186909822cd780f7d39fe27c31c9ad8ad80a205ad3fa9bb6d7092d88"
+    },
+    "crates": {
+      "name": "antt-crates-9493ee9075.tar.gz",
+      "size": 2775152,
+      "sha256": "1175f426e6fb9152ed55837ce397f11a6206a77f4d23ef46d4c4b7ffbdfe9992"
+    }
+  }
+}

@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/library/std/tests/threads/released/src/main.rt",
+  "rootCause": "macOS counts about 415 GiB that each process has from the start against a limit on addresses, and refuses a limit below that. The judge passed on the limits of the tests, which are for Linux, so their shell ended before the program started",
+  "class": "address-space-limit",
+  "component": "judge/suite/check_programs.py",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "judge/test/suite.test.ts::a limit on addresses is told from what macOS has given out before",
+  "severity": 3,
+  "state": "closed"
+}

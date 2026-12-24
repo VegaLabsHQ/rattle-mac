@@ -1,87 +1,341 @@
+// Modified by VegaLabs from the port of roscopeco/rattle to macOS (Apache-2.0). ORIGINS.md has the original.
+
 //! MIR, and its packed byte format. The declarations mirror `rattle/compiler/mir/src`, in the same order,
 //! because a variant's position is its tag.
 
 use std::fmt;
 
+/// What is wrong with some bytes, and at which byte of the file.
 #[derive(Debug)]
 pub struct Bad(pub String, pub usize);
+
+/// Something that was read, or why it can't be.
 pub type Result<T> = std::result::Result<T, Bad>;
 
-pub struct Reader<'a> { pub bytes: &'a [u8], pub at: usize }
+/// Some of a file's bytes, and how many of them have been read.
+pub struct Reader<'a> {
+    bytes: &'a [u8],
+    at: usize,
+    /// Where in the file these bytes start.
+    start: usize,
+    /// How many lists these bytes are in.
+    depth: u32,
+}
+
+/// The deepest nesting of lists, which statements and constants are in. They are read, translated and
+/// dropped by recursion, so without a limit a file could overflow the stack.
+pub const MAX_NESTING: u32 = 1 << 15;
 
 impl<'a> Reader<'a> {
-    pub fn new(bytes: &'a [u8]) -> Self { Reader { bytes, at: 0 } }
-    pub fn bad<T>(&self, what: impl Into<String>) -> Result<T> { Err(Bad(what.into(), self.at)) }
-    pub fn rest(&self) -> usize { self.bytes.len() - self.at }
-    pub fn take(&mut self, n: usize) -> Result<&'a [u8]> {
-        if n > self.rest() { return self.bad(format!("wanted {n} bytes of {}", self.rest())); }
-        let s = &self.bytes[self.at..self.at + n];
-        self.at += n;
-        Ok(s)
+    /// Reads a whole file.
+    pub fn new(bytes: &'a [u8]) -> Self {
+        Reader {
+            bytes,
+            at: 0,
+            start: 0,
+            depth: 0,
+        }
     }
-    pub fn byte(&mut self) -> Result<u8> { Ok(self.take(1)?[0]) }
-    pub fn fixed_u32(&mut self) -> Result<u32> { Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap())) }
-    pub fn fixed_u64(&mut self) -> Result<u64> { Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap())) }
-    pub fn counted(&mut self) -> Result<&'a [u8]> { let n = self.fixed_u32()? as usize; self.take(n) }
-    pub fn end(&self) -> Result<()> { if self.rest() == 0 { Ok(()) } else { self.bad(format!("{} bytes left over", self.rest())) } }
+
+    /// Fails here, for this reason.
+    pub fn bad<T>(&self, what: impl Into<String>) -> Result<T> {
+        Err(Bad(what.into(), self.start + self.at))
+    }
+
+    /// The bytes that haven't been read.
+    pub fn rest(&self) -> &'a [u8] {
+        &self.bytes[self.at..]
+    }
+
+    /// Takes this many bytes.
+    pub fn take(&mut self, count: usize) -> Result<&'a [u8]> {
+        let rest = self.rest();
+        let Some((taken, _)) = rest.split_at_checked(count) else {
+            return self.bad(format!(
+                "{count} bytes are wanted, but {} are left",
+                rest.len()
+            ));
+        };
+        self.at += count;
+        Ok(taken)
+    }
+
+    /// Takes this many bytes, to be read on their own.
+    pub fn part(&mut self, count: usize) -> Result<Reader<'a>> {
+        let start = self.start + self.at;
+        Ok(Reader {
+            bytes: self.take(count)?,
+            at: 0,
+            start,
+            depth: self.depth,
+        })
+    }
+
+    /// Takes one byte.
+    pub fn byte(&mut self) -> Result<u8> {
+        Ok(self.take(1)?[0])
+    }
+
+    /// Takes a number of 4 bytes, the lowest first.
+    pub fn fixed_u32(&mut self) -> Result<u32> {
+        let bytes = self.take(4)?;
+        Ok(u32::from_le_bytes(
+            bytes.try_into().expect("4 bytes were taken"),
+        ))
+    }
+
+    /// Takes a number of 8 bytes, the lowest first.
+    pub fn fixed_u64(&mut self) -> Result<u64> {
+        let bytes = self.take(8)?;
+        Ok(u64::from_le_bytes(
+            bytes.try_into().expect("8 bytes were taken"),
+        ))
+    }
+
+    /// Takes a length of 4 bytes, and as many bytes to be read on their own.
+    pub fn counted(&mut self) -> Result<Reader<'a>> {
+        let count = self.fixed_u32()?;
+        self.part(count as usize)
+    }
+
+    /// Takes the text that is left.
+    pub fn text(&mut self) -> Result<String> {
+        let Ok(text) = std::str::from_utf8(self.rest()) else {
+            return self.bad("a name isn't UTF-8");
+        };
+        self.at = self.bytes.len();
+        Ok(text.to_string())
+    }
+
+    /// Fails unless everything has been read.
+    pub fn end(&self) -> Result<()> {
+        match self.rest().len() {
+            0 => Ok(()),
+            count => self.bad(format!("{count} bytes are left over")),
+        }
+    }
 }
 
-pub trait Pack: Sized { fn read(r: &mut Reader) -> Result<Self>; }
+/// What packed MIR has.
+pub trait Pack: Sized {
+    /// Takes one.
+    fn read(r: &mut Reader) -> Result<Self>;
 
-impl Pack for bool { fn read(r: &mut Reader) -> Result<Self> { Ok(r.byte()? != 0) } }
+    /// Adds one to the end, as `read` takes it. The translator only reads. This is for tools that change a program.
+    fn write(&self, out: &mut Vec<u8>);
+}
+
+impl Pack for bool {
+    fn read(r: &mut Reader) -> Result<Self> {
+        match r.byte()? {
+            0 => Ok(false),
+            1 => Ok(true),
+            other => r.bad(format!("{other} was given for a bool")),
+        }
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        out.push(u8::from(*self));
+    }
+}
+
 impl Pack for u32 {
-    fn read(r: &mut Reader) -> Result<Self> { match r.byte()? { 255 => r.fixed_u32(), n => Ok(n as u32) } }
+    fn read(r: &mut Reader) -> Result<Self> {
+        match r.byte()? {
+            255 => r.fixed_u32(),
+            n => Ok(n as u32),
+        }
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        match u8::try_from(*self) {
+            Ok(short) if short < 255 => out.push(short),
+            _ => {
+                out.push(255);
+                out.extend_from_slice(&self.to_le_bytes());
+            }
+        }
+    }
 }
-impl Pack for u64 { fn read(r: &mut Reader) -> Result<Self> { r.fixed_u64() } }
+
+impl Pack for u64 {
+    fn read(r: &mut Reader) -> Result<Self> {
+        r.fixed_u64()
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.to_le_bytes());
+    }
+}
+
 impl Pack for u128 {
     fn read(r: &mut Reader) -> Result<Self> {
         Ok(match r.byte()? {
             0 => u32::read(r)? as u128,
             1 => r.fixed_u64()? as u128,
-            2 => { let low = r.fixed_u64()? as u128; low | (r.fixed_u64()? as u128) << 64 }
-            t => return r.bad(format!("u128 tag {t}")),
+            2 => {
+                let low = r.fixed_u64()? as u128;
+                low | (r.fixed_u64()? as u128) << 64
+            }
+            tag => return r.bad(format!("u128 has no variant {tag}")),
         })
     }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        if let Ok(short) = u32::try_from(*self) {
+            out.push(0);
+            short.write(out);
+        } else if let Ok(middle) = u64::try_from(*self) {
+            out.push(1);
+            middle.write(out);
+        } else {
+            out.push(2);
+            out.extend_from_slice(&self.to_le_bytes());
+        }
+    }
 }
+
 impl Pack for i64 {
     fn read(r: &mut Reader) -> Result<Self> {
-        let negative = bool::read(r)?;
-        let distance = r.fixed_u64()? as i64;
-        if distance < 0 { return r.bad("i64 out of range"); }
-        Ok(if negative { -1 - distance } else { distance })
+        let is_negative = bool::read(r)?;
+        let Ok(distance) = i64::try_from(r.fixed_u64()?) else {
+            return r.bad("a number doesn't fit in an i64");
+        };
+        Ok(if is_negative { -1 - distance } else { distance })
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        (*self < 0).write(out);
+        let distance = if *self < 0 { -1 - *self } else { *self };
+        out.extend_from_slice(&distance.to_le_bytes());
     }
 }
+
 impl<T: Pack> Pack for Option<T> {
     fn read(r: &mut Reader) -> Result<Self> {
-        match r.byte()? { 0 => Ok(None), 1 => Ok(Some(T::read(r)?)), t => r.bad(format!("option tag {t}")) }
+        Ok(if bool::read(r)? {
+            Some(T::read(r)?)
+        } else {
+            None
+        })
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        self.is_some().write(out);
+        if let Some(value) = self {
+            value.write(out);
+        }
     }
 }
-impl<A: Pack, B: Pack> Pack for (A, B) { fn read(r: &mut Reader) -> Result<Self> { Ok((A::read(r)?, B::read(r)?)) } }
-impl<T: Pack> Pack for Box<T> { fn read(r: &mut Reader) -> Result<Self> { Ok(Box::new(T::read(r)?)) } }
+
+impl<A: Pack, B: Pack> Pack for (A, B) {
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok((A::read(r)?, B::read(r)?))
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        self.0.write(out);
+        self.1.write(out);
+    }
+}
 
 /// A list's count and its bytes. A count of none with bytes is a string, which only constants have.
-fn raw_list<'a>(r: &mut Reader<'a>) -> Result<(u32, &'a [u8])> {
-    match u32::read(r)? { 0 => Ok((0, &[])), n => Ok((n - 1, r.counted()?)) }
-}
-fn elements<T: Pack>(count: u32, bytes: &[u8]) -> Result<Vec<T>> {
-    let mut inner = Reader::new(bytes);
-    let out = (0..count).map(|_| T::read(&mut inner)).collect::<Result<_>>()?;
-    inner.end()?;
-    Ok(out)
-}
-impl<T: Pack> Pack for Vec<T> {
-    fn read(r: &mut Reader) -> Result<Self> { let (n, bytes) = raw_list(r)?; elements(n, bytes) }
+fn raw_list<'a>(r: &mut Reader<'a>) -> Result<(u32, Reader<'a>)> {
+    match u32::read(r)? {
+        0 => Ok((0, r.part(0)?)),
+        n => {
+            let mut own = r.counted()?;
+            own.depth += 1;
+            if own.depth > MAX_NESTING {
+                return own.bad(format!("lists are nested more than {MAX_NESTING} deep"));
+            }
+            Ok((n - 1, own))
+        }
+    }
 }
 
+fn elements<T: Pack>(count: u32, mut bytes: Reader) -> Result<Vec<T>> {
+    let all = (0..count)
+        .map(|_| T::read(&mut bytes))
+        .collect::<Result<_>>()?;
+    bytes.end()?;
+    Ok(all)
+}
+
+/// Adds a list of this many elements, whose bytes are given.
+fn write_raw_list(count: usize, bytes: &[u8], out: &mut Vec<u8>) {
+    let fits = |number: usize| u32::try_from(number).expect("a list is shorter than 4 GiB");
+    fits(count + 1).write(out);
+    out.extend_from_slice(&fits(bytes.len()).to_le_bytes());
+    out.extend_from_slice(bytes);
+}
+
+fn write_elements<T: Pack>(elements: &[T], out: &mut Vec<u8>) {
+    if elements.is_empty() {
+        return 0u32.write(out);
+    }
+    let mut own = Vec::new();
+    elements.iter().for_each(|element| element.write(&mut own));
+    write_raw_list(elements.len(), &own, out);
+}
+
+impl<T: Pack> Pack for Vec<T> {
+    fn read(r: &mut Reader) -> Result<Self> {
+        let (count, bytes) = raw_list(r)?;
+        elements(count, bytes)
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        write_elements(self, out);
+    }
+}
+
+/// An item, by the hash of its path.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct ItemId(pub u64);
-impl fmt::Debug for ItemId { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { write!(f, "#{:016x}", self.0) } }
-impl Pack for ItemId { fn read(r: &mut Reader) -> Result<Self> { Ok(ItemId(r.fixed_u64()?)) } }
+impl fmt::Debug for ItemId {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        write!(f, "#{:016x}", self.0)
+    }
+}
+impl Pack for ItemId {
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(ItemId(r.fixed_u64()?))
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        self.0.write(out);
+    }
+}
+
+/// Adds the fields of an enum's value, if it is of this variant.
+macro_rules! write_variant {
+    ($value:ident, $out:ident, $name:ident::$variant:ident) => {
+        matches!($value, $name::$variant)
+    };
+    ($value:ident, $out:ident, $name:ident::$variant:ident, $($ty:ty),+) => {
+        write_variant!(@named $value, $out, $name::$variant, [a b c d e], [], $($ty),+)
+    };
+    (@named $value:ident, $out:ident, $name:ident::$variant:ident, [$next:ident $($free:ident)*], [$($field:ident)*], $ty:ty $(, $more:ty)*) => {
+        write_variant!(@named $value, $out, $name::$variant, [$($free)*], [$($field)* $next] $(, $more)*)
+    };
+    (@named $value:ident, $out:ident, $name:ident::$variant:ident, [$($free:ident)*], [$($field:ident)+]) => {
+        if let $name::$variant($($field),+) = $value {
+            $($field.write($out);)+
+            true
+        } else {
+            false
+        }
+    };
+}
 
 macro_rules! pack {
     ($(#[$m:meta])* struct $name:ident { $($field:ident: $ty:ty,)+ } $($rest:tt)*) => {
         #[derive(Debug, Clone)] $(#[$m])* pub struct $name { $(pub $field: $ty,)+ }
-        impl Pack for $name { fn read(r: &mut Reader) -> Result<Self> { Ok($name { $($field: Pack::read(r)?,)+ }) } }
+        impl Pack for $name {
+            fn read(r: &mut Reader) -> Result<Self> { Ok($name { $($field: Pack::read(r)?,)+ }) }
+            fn write(&self, out: &mut Vec<u8>) { $(self.$field.write(out);)+ }
+        }
         pack! { $($rest)* }
     };
     ($(#[$m:meta])* enum $name:ident { $($variant:ident $(($($ty:ty),+))?,)+ } $($rest:tt)*) => {
@@ -94,14 +348,26 @@ macro_rules! pack {
                 $(if tag == n { return Ok($name::$variant $(($(<$ty as Pack>::read(r)?),+))?); } n += 1;)+
                 r.bad(format!("{} has no variant {tag}", stringify!($name)))
             }
+            #[allow(unused_assignments)]
+            fn write(&self, out: &mut Vec<u8>) {
+                let at = out.len();
+                let mut n = 0u8;
+                out.push(n);
+                $(if write_variant!(self, out, $name::$variant $($(, $ty)+)?) { out[at] = n; return; } n += 1;)+
+            }
         }
         pack! { $($rest)* }
     };
     () => {};
 }
 
+/// A parameter or a variable, by its position among both.
 pub type Local = u32;
+
+/// A generic parameter or a term, by its position among both.
 pub type TermIndex = u32;
+
+/// Statements that run in order.
 pub type Body = Vec<Statement>;
 
 pack! {
@@ -189,19 +455,45 @@ pack! {
     }
 }
 
+/// A Linux system call's name.
 #[derive(Clone)]
 pub struct CallName(pub String);
-impl fmt::Debug for CallName { fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result { self.0.fmt(f) } }
+impl fmt::Debug for CallName {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
 impl Pack for CallName {
-    fn read(r: &mut Reader) -> Result<Self> { Ok(CallName(String::from_utf8_lossy(r.counted()?).into_owned())) }
+    fn read(r: &mut Reader) -> Result<Self> {
+        Ok(CallName(r.counted()?.text()?))
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        let length = u32::try_from(self.0.len()).expect("a name is shorter than 4 GiB");
+        out.extend_from_slice(&length.to_le_bytes());
+        out.extend_from_slice(self.0.as_bytes());
+    }
 }
 
+/// The fields of a constant. Those that are single bytes may be a string.
 #[derive(Debug, Clone)]
-pub enum Constants { Bytes(Vec<u8>), Each(Vec<Constant>) }
+pub enum Constants {
+    Bytes(Vec<u8>),
+    Each(Vec<Constant>),
+}
 impl Pack for Constants {
     fn read(r: &mut Reader) -> Result<Self> {
-        let (n, bytes) = raw_list(r)?;
-        if n == 0 && !bytes.is_empty() { return Ok(Constants::Bytes(bytes.to_vec())); }
-        Ok(Constants::Each(elements(n, bytes)?))
+        let (count, bytes) = raw_list(r)?;
+        if count == 0 && !bytes.rest().is_empty() {
+            return Ok(Constants::Bytes(bytes.rest().to_vec()));
+        }
+        Ok(Constants::Each(elements(count, bytes)?))
+    }
+
+    fn write(&self, out: &mut Vec<u8>) {
+        match self {
+            Constants::Bytes(bytes) => write_raw_list(0, bytes, out),
+            Constants::Each(all) => write_elements(all, out),
+        }
     }
 }

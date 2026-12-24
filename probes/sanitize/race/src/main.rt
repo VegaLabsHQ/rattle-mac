@@ -1,0 +1,24 @@
+//! Two threads add to one number, and no lock or atomic operation puts them in an order.
+
+use core::cell::UnsafeCell;
+use std::thread;
+
+struct Shared(UnsafeCell<u64>);
+
+unsafe impl Sync for Shared {}
+
+static COUNT: Shared = Shared(UnsafeCell::new(0));
+
+fn main() -> u8 {
+    thread::join(|| add_one(), || add_one());
+    0
+}
+
+#[inline(never)]
+fn add_one() -> u8 {
+    unsafe {
+        let place = COUNT.0.get();
+        *place = *place + 1;
+    }
+    0
+}

@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/language/hidden/app/src/main.rt",
+  "rootCause": "The official compiler gives the tables of all dyns with as many traits one trait id, and the translator writes code that opens a table for every table of that id, so it also wrote it for the witnesses of another dyn, so it refused the whole program for a method that those lack, though no such table gets there",
+  "class": "impossible-branch",
+  "component": "translate/src/body.rs",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "translate/tests/running.rs::everything_else_runs",
+  "severity": 2,
+  "state": "closed"
+}

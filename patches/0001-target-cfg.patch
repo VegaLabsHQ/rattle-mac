@@ -1,0 +1,274 @@
+The option `--cfg-target aarch64-macos` makes `target_arch`, `target_os` and `target_vendor` those of a Mac in each `cfg` of a
+`.rs` file. The official compiler fixes them to those of x86-64 Linux, so that it and rustc would read two programs in one source
+that both of them build. Without the option all is as before.
+
+diff --git a/rattle/compiler/cli/rattle/src/build/crates.rt b/rattle/compiler/cli/rattle/src/build/crates.rt
+index 5af5402bed19..bc688862b8c4 100644
+--- a/rattle/compiler/cli/rattle/src/build/crates.rt
++++ b/rattle/compiler/cli/rattle/src/build/crates.rt
+@@ -5,6 +5,7 @@
+ 
+ use cli::arguments::{Arguments, has_name, name_and_path, parse_name};
+ use cli::disk;
++use driver::CfgTarget;
+ use link_versions::Versions;
+ use mir_library::Layouts;
+ use resolve::Interface;
+@@ -24,6 +25,7 @@ pub struct Crate<'a> {
+     pub has_debug_assertions: bool,
+     pub edition: Option<u16>,
+     pub variables: Vec<(String, String)>,
++    pub cfg_target: CfgTarget,
+     pub is_library: bool,
+     /// Whether some source depends on it.
+     pub is_wanted: bool,
+@@ -222,6 +224,7 @@ fn parse_one<'a>(
+         has_debug_assertions: arguments.has_debug_assertions(name),
+         edition: arguments.edition_of(name),
+         variables: arguments.variables_of(name),
++        cfg_target: arguments.cfg_target,
+         is_library: has_name(&arguments.library_crates, name),
+         is_wanted: false,
+         given: dependencies.clone(),
+diff --git a/rattle/compiler/cli/rattle/src/build/jobs.rt b/rattle/compiler/cli/rattle/src/build/jobs.rt
+index 68e487521ce6..3530f67b9705 100644
+--- a/rattle/compiler/cli/rattle/src/build/jobs.rt
++++ b/rattle/compiler/cli/rattle/src/build/jobs.rt
+@@ -123,6 +123,7 @@ pub fn new_session(
+     session.set_debug_assertions(listed.has_debug_assertions);
+     session.set_edition(listed.edition);
+     session.set_variables(listed.variables.clone());
++    session.set_cfg_target(listed.cfg_target);
+     session
+ }
+ 
+diff --git a/rattle/compiler/cli/rattle/src/inputs.rt b/rattle/compiler/cli/rattle/src/inputs.rt
+index 222b66f4c742..49deeb7429cc 100644
+--- a/rattle/compiler/cli/rattle/src/inputs.rt
++++ b/rattle/compiler/cli/rattle/src/inputs.rt
+@@ -10,7 +10,7 @@ use base::{IdVec, Name};
+ use cli::arguments::Arguments;
+ use cli::disk::Summed;
+ use cli::steps;
+-use driver::Session;
++use driver::{CfgTarget, Session};
+ use encoding::stored_checksum;
+ use pool::Pool;
+ use std::collections::HashMap;
+@@ -200,7 +200,7 @@ impl Inputs {
+             let krate = krate.as_str();
+             if options_of(arguments, krate) != *recorded {
+                 return Err(format!(
+-                    "error: {proof} was made with another `--feature`, `--no-debug-assertions`, `--edition` or `--env` for `{krate}` than this step has"
++                    "error: {proof} was made with another `--feature`, `--no-debug-assertions`, `--edition`, `--env` or `--cfg-target` for `{krate}` than this step has"
+                 ));
+             }
+         }
+@@ -286,6 +286,11 @@ fn options_of(arguments: &Arguments<'_>, krate: &str) -> u64 {
+     for (name, value) in &variables {
+         words.push_str(&format!("\0--env {name}={value}"));
+     }
++    // The default adds nothing, as with the others.
++    words.push_str(match arguments.cfg_target {
++        CfgTarget::X64Linux => "",
++        CfgTarget::Arm64Macos => "\0--cfg-target aarch64-macos",
++    });
+     checksum(words.as_bytes())
+ }
+ 
+diff --git a/rattle/compiler/cli/src/arguments.rt b/rattle/compiler/cli/src/arguments.rt
+index a091d2d5f571..e4dbdac0eb02 100644
+--- a/rattle/compiler/cli/src/arguments.rt
++++ b/rattle/compiler/cli/src/arguments.rt
+@@ -3,7 +3,7 @@
+ 
+ //! The command line.
+ 
+-use driver::Tests;
++use driver::{CfgTarget, Tests};
+ use limits::{CompilationConfig, EffortConfig};
+ use runtime::RuntimeConfig;
+ 
+@@ -51,6 +51,9 @@ options:
+   --edition CRATE/YEAR      the edition of that crate's `.rs` files; before 2024, some temporaries
+                             end later, and nothing else changes
+   --env CRATE/NAME=VALUE    what `env!(\"NAME\")` gives in that crate
++  --cfg-target TARGET       the system that each `cfg(target_..)` in `.rs` files describes:
++                            x86_64-linux (default) or aarch64-macos. The code is for x86-64 Linux
++                            with either. It should be the same in every step for one program
+   --interface FILE          the interface of a dependency
+   --codegen-interface FILE  the codegen interface of a dependency
+   --codegen-output FILE     where the interface step also writes the codegen interface
+@@ -63,8 +66,8 @@ options:
+   --logic NAME=FOLDER       a library of the logic, after those that it imports
+   --logic-hashes FILE       the list of those libraries with their hashes
+   --untracked               don't record what a proof is made from, as the build keeps it current;
+-                            otherwise each step that reads it needs its crate's --feature,
+-                            --no-debug-assertions, --edition and --env too
++                            otherwise each step that reads it needs the same --cfg-target, and its
++                            crate's --feature, --no-debug-assertions, --edition and --env, too
+   --sliced                  let a verdict take only what it reaches; the crates below need it too.
+                             The typing step then writes only that it passed
+   --mir                     make a verdict write the MIR that it verified, in place of an executable;
+@@ -188,6 +191,7 @@ pub struct Arguments<'a> {
+     variables: Vec<(&'a str, &'a str)>,
+     without_debug_assertions: Vec<&'a str>,
+     editions: Vec<(&'a str, u16)>,
++    pub cfg_target: CfgTarget,
+     pub output: &'a str,
+     pub inputs: Vec<&'a str>,
+     pub interfaces: Vec<&'a str>,
+@@ -245,6 +249,7 @@ impl<'a> Arguments<'a> {
+             variables: Vec::new(),
+             without_debug_assertions: Vec::new(),
+             editions: Vec::new(),
++            cfg_target: CfgTarget::X64Linux,
+             output: "",
+             inputs: Vec::new(),
+             interfaces: Vec::new(),
+@@ -586,6 +591,7 @@ impl<'a> Arguments<'a> {
+             "--no-debug-assertions" => self.without_debug_assertions.push(parse_name(value)?),
+             "--edition" => self.editions.push(parse_edition(value)?),
+             "--env" => self.variables.push(parse_variable(value)?),
++            "--cfg-target" => self.cfg_target = parse_cfg_target(value)?,
+             "--output" => self.output = value,
+             "--interface" => self.interfaces.push(value),
+             "--codegen-interface" => self.codegen_interfaces.push(value),
+@@ -777,6 +783,16 @@ fn parse_variable(word: &str) -> Result<(&str, &str), String> {
+     }
+ }
+ 
++fn parse_cfg_target(word: &str) -> Result<CfgTarget, String> {
++    match word {
++        "x86_64-linux" => Ok(CfgTarget::X64Linux),
++        "aarch64-macos" => Ok(CfgTarget::Arm64Macos),
++        _ => Err(format!(
++            "error: expected x86_64-linux or aarch64-macos, and found `{word}`"
++        )),
++    }
++}
++
+ fn parse_level(word: &str) -> Result<Level, String> {
+     match word {
+         "-O3" => Ok(Level::O3),
+diff --git a/rattle/compiler/cli/src/steps.rt b/rattle/compiler/cli/src/steps.rt
+index 5b5272df4246..47fd09e76654 100644
+--- a/rattle/compiler/cli/src/steps.rt
++++ b/rattle/compiler/cli/src/steps.rt
+@@ -444,6 +444,7 @@ fn load(
+     session.set_debug_assertions(arguments.has_debug_assertions(arguments.crate_name));
+     session.set_edition(arguments.edition_of(arguments.crate_name));
+     session.set_variables(arguments.variables_of(arguments.crate_name));
++    session.set_cfg_target(arguments.cfg_target);
+     session.set_may_be_library(has_name(&arguments.library_crates, arguments.crate_name));
+     let mut outcome = session.load(&Disk, root, pool);
+     if outcome.is_ok() {
+diff --git a/rattle/compiler/driver/src/lib.rt b/rattle/compiler/driver/src/lib.rt
+index 4aeb788ef294..fef8d63023e9 100644
+--- a/rattle/compiler/driver/src/lib.rt
++++ b/rattle/compiler/driver/src/lib.rt
+@@ -42,6 +42,7 @@ mod testing;
+ pub use bodies::{Edited, KeptBodies, add_crossings};
+ pub use codegen_interface::without_signatures;
+ pub use error::{Diagnostic, Error, LackingField, Rule, Stop};
++pub use expansion::CfgTarget;
+ pub use imports::Loaded;
+ pub use modules::{Change, LoadError, Module};
+ pub use query::Key;
+diff --git a/rattle/compiler/driver/src/modules.rt b/rattle/compiler/driver/src/modules.rt
+index 068f559f7829..4fa529f795ee 100644
+--- a/rattle/compiler/driver/src/modules.rt
++++ b/rattle/compiler/driver/src/modules.rt
+@@ -19,7 +19,7 @@ use crate::Session;
+ use crate::error::Error;
+ pub use again::Change;
+ use base::{ItemId, SourceFile, Span};
+-use expansion::{Conditions, Configuration, ErasedFile};
++use expansion::{CfgTarget, Conditions, Configuration, ErasedFile};
+ use files::Files;
+ pub(crate) use paths::Asked;
+ use paths::{Declared, children_of};
+@@ -333,6 +333,11 @@ impl Session {
+         self.configuration.variables = variables;
+     }
+ 
++    /// And here.
++    pub fn set_cfg_target(&mut self, target: CfgTarget) {
++        self.configuration.target = target;
++    }
++
+     /// Reads the root and every file that it leads to. An error comes with its file's path, and leaves
+     /// the session as it was.
+     pub fn load<F: Files + Send + Sync>(
+diff --git a/rattle/compiler/syntax/expand/src/conditions.rt b/rattle/compiler/syntax/expand/src/conditions.rt
+index 6e5debe9f894..9056e4d76eab 100644
+--- a/rattle/compiler/syntax/expand/src/conditions.rt
++++ b/rattle/compiler/syntax/expand/src/conditions.rt
+@@ -16,6 +16,13 @@ pub enum Tests {
+     Compared,
+ }
+ 
++/// The system that `cfg` describes. The code is for `X64Linux` with either.
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub enum CfgTarget {
++    X64Linux,
++    Arm64Macos,
++}
++
+ /// A dependency's test, which the harness calls as `krate::name`.
+ #[derive(Clone, Drop)]
+ pub struct TestBelow {
+@@ -38,6 +45,7 @@ pub struct Configuration {
+     /// What `env!` finds: each name, with its value.
+     pub variables: Vec<(String, String)>,
+     pub tests_below: Vec<TestBelow>,
++    pub target: CfgTarget,
+ }
+ 
+ impl Configuration {
+@@ -51,6 +59,7 @@ impl Configuration {
+             edition: Configuration::NEWEST_EDITION,
+             variables: Vec::new(),
+             tests_below: Vec::new(),
++            target: CfgTarget::X64Linux,
+         }
+     }
+ 
+@@ -141,17 +150,21 @@ impl Conditions<'_> {
+ }
+ 
+ fn has_value(configuration: &Configuration, name: &str, value: &str) -> bool {
++    let (arch, os, vendor) = match configuration.target {
++        CfgTarget::X64Linux => ("x86_64", "linux", "unknown"),
++        CfgTarget::Arm64Macos => ("aarch64", "macos", "apple"),
++    };
+     match name {
+         "feature" => configuration.has_feature(value),
+         "panic" => value == "abort",
+         "target_abi" | "target_env" => value.is_empty(),
+-        "target_arch" => value == "x86_64",
++        "target_arch" => value == arch,
+         "target_endian" => value == "little",
+         "target_family" => value == "unix",
+         "target_has_atomic" => matches!(value, "8" | "16" | "32" | "64" | "ptr"),
+-        "target_os" => value == "linux",
++        "target_os" => value == os,
+         "target_pointer_width" => value == "64",
+-        "target_vendor" => value == "unknown",
++        "target_vendor" => value == vendor,
+         _ => false,
+     }
+ }
+diff --git a/rattle/compiler/syntax/expand/src/lib.rt b/rattle/compiler/syntax/expand/src/lib.rt
+index acff4e5bf8f7..73ea18ba115a 100644
+--- a/rattle/compiler/syntax/expand/src/lib.rt
++++ b/rattle/compiler/syntax/expand/src/lib.rt
+@@ -41,7 +41,7 @@ mod trace;
+ mod transcribe;
+ mod writers;
+ 
+-pub use conditions::{Conditions, Configuration, TestBelow, Tests};
++pub use conditions::{CfgTarget, Conditions, Configuration, TestBelow, Tests};
+ pub use contracts::{Binding, Constant};
+ pub use derive::{Projection, projections_in};
+ pub use erase::{ErasedFile, erase_in_file};

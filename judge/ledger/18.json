@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/ffi/environment/cleared.c",
+  "rootCause": "These C files of the tests use what only glibc has, `clearenv`, semaphores without a name, and coroutines without _XOPEN_SOURCE, so clang refused them with the SDK of macOS",
+  "class": "linux-c-source",
+  "component": "judge/suite/exceptions.json",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "judge/suite/twins/environment_cleared.c",
+  "severity": 3,
+  "state": "closed"
+}

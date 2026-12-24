@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/library/paths/tree.rt",
+  "rootCause": "The test makes a file whose name isn't UTF-8, which APFS refuses",
+  "class": "linux-expectation",
+  "component": "judge/suite/exceptions.json",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "judge/suite/twins/BUILD.bazel::tree",
+  "severity": 3,
+  "state": "closed"
+}

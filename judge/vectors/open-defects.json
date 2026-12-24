@@ -1,0 +1,30 @@
+{
+  "format": 1,
+  "defects": {
+    "6": {
+      "ways": ["O1", "O3", "llvm-O3"],
+      "programs": [
+        "codegen/baseline/tests/vectors/scopes-returns-1",
+        "codegen/baseline/tests/vectors/scopes-returns-3",
+        "codegen/baseline/tests/vectors/scopes-returns-4",
+        "codegen/baseline/tests/vectors/scopes-returns-5",
+        "codegen/baseline/tests/vectors/scopes-returns-8",
+        "codegen/baseline/tests/vectors/scopes-returns-10",
+        "codegen/baseline/tests/vectors/scopes-returns-11"
+      ]
+    },
+    "11": {
+      "ways": ["O1", "O3", "llvm-O3"],
+      "programs": [
+        "passes/quick-specialize/tests/cold/cold"
+      ]
+    },
+    "21": {
+      "ways": ["O3"],
+      "programs": [
+        "codegen/quick/tests/vectors/code-half",
+        "codegen/quick/tests/vectors/mir-half"
+      ]
+    }
+  }
+}

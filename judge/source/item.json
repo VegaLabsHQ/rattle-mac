@@ -1,0 +1,8 @@
+{
+  "id": "source",
+  "command": ["node", "judge/source/run.ts"],
+  "tiers": { "change": ["--programs", "21", "--seed", "1"], "adoption": ["--dialect"] },
+  "seconds": 3600,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "antt-link/", "chain/", "judge/suite/check_programs.py", "patches/", "pins/", "runtime/", "translate/", "vrc/"]
+}

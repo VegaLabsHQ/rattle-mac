@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/ffi/reserve/src/main.rt",
+  "rootCause": "At -O3 LLVM makes a loop that adds up values of a function that computes something of the result of calling itself, so an endless recursion takes no stack, so a program that has to run out of it never ends",
+  "class": "dropped-frame",
+  "component": "translate/src/body.rs",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "vrc/tests/build.rs::an_endless_recursion_that_combines_values_ends_in_a_release_too",
+  "severity": 2,
+  "state": "closed"
+}

@@ -1,0 +1,38 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+# Modified by VegaLabs from `rattle/bootstrap/image/Cargo.toml` of the official source (ORIGINS.md).
+
+# The proof checker AnTT as a static library, which the native compiler links. `chain/antt.ts` builds it in a folder
+# that has this one's files beside copies of the official `antt/` and `rattle/compiler/antt-facade/src`. This follows
+# the official `rattle/bootstrap/image/Cargo.toml`, which makes the same for Linux.
+
+cargo-features = ["trim-paths"]
+
+[package]
+name = "antt-link"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+antt-facade = { path = "facade" }
+# macOS's own allocator makes AnTT slow. Version 3 of mimalloc hung when a new thread first resized a block.
+mimalloc = { version = "0.1.52", features = ["v2"] }
+
+[workspace]
+members = ["facade"]
+exclude = ["antt"]
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+trim-paths = "all"
+# antt requires these two of any workspace that links it.
+overflow-checks = true
+package.antt-appendvec.debug-assertions = true
+
+# Stripping needs a program of the pinned nightly that doesn't start there, and build scripts aren't part of the library.
+[profile.release.build-override]
+strip = "none"

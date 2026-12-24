@@ -1,0 +1,65 @@
+//! What an app calls to see that a library works where the `main` isn't ours. It uses a thread, a file and a thread local, which each
+//! come from another part of the runtime.
+
+use std::alloc::{Global, Heap};
+use std::fs;
+use std::thread;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+/// What each thread's own number starts as.
+const FIRST: u64 = 7;
+
+access::thread_local! {
+    #[uses(Global)]
+    static OWN: Vec<u64> = Vec::new();
+}
+
+/// Adds a number to those of this thread, and gives their sum.
+fn add(number: u64) -> u64 {
+    let mut all = OWN.replace(Vec::new());
+    if all.is_empty() {
+        all.push(FIRST);
+    }
+    all.push(number);
+    let sum = all.iter().sum();
+    OWN.replace(all);
+    sum
+}
+
+/// Writes the numbers below `count` to a new file, each in a line, and gives the sum of what is read back.
+fn through_file(path: &str, count: u64) -> Option<u64> {
+    let mut text = String::new();
+    for number in 0..count {
+        text.push_str(&number.to_string());
+        text.push('\n');
+    }
+    fs::write(path, text.as_bytes()).ok()?;
+    let read = fs::read_to_string(path).ok()?;
+    fs::remove_file(path).ok()?;
+    let mut sum = 0;
+    for line in read.lines() {
+        sum += line.parse::<u64>().ok()?;
+    }
+    Some(sum)
+}
+
+/// Gives a number that has three parts, or 0 if the file can't be used. The path is `length` bytes at `path`.
+///
+/// This thread adds `count` to its own numbers. Then another thread uses the file, and adds `count` to its own ones, which have
+/// nothing of this thread's. The result is the sum from the file times a million, and then for each thread the sum of its numbers,
+/// that of this one times a thousand. So a second call on this thread gives another result.
+#[unsafe(no_mangle)]
+pub extern "C" fn vega_check(path: &[u8], count: u64) -> u64 {
+    let Ok(path) = str::from_utf8(path) else {
+        return 0;
+    };
+    let path = path.to_string();
+    let here = add(count);
+    let (file, there) = thread::spawn(move || (through_file(&path, count), add(count))).join();
+    match file {
+        Some(sum) => sum * 1_000_000 + here * 1_000 + there,
+        None => 0,
+    }
+}

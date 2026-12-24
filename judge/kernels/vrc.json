@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "program": "kernels",
+  "target": "aarch64-macos",
+  "minimumSystem": "14.4",
+  "crates": [
+    {
+      "name": "kernels",
+      "root": "src/kernels.rs",
+      "dependencies": ["core", "alloc", "std"],
+      "edition": 2024,
+      "features": ["rattle"],
+      "env": {},
+      "debugAssertions": false,
+      "library": false
+    }
+  ],
+  "link": { "c": [], "frameworks": [], "archives": [], "bundle": null },
+  "axioms": []
+}

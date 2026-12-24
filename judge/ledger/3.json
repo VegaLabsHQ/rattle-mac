@@ -1,0 +1,12 @@
+{
+  "seed": "1",
+  "program": null,
+  "rootCause": "The translator took a coroutine that lacks one of the labels it counts for damaged MIR, but the official semantics gives it a meaning, which is to abort when it goes on from there, so programs that are right were refused",
+  "class": "missing-label",
+  "component": "translate/src/body.rs",
+  "foundBy": "mir",
+  "fix": null,
+  "test": "translate/tests/support/cases.rs::label_that_is_missing",
+  "severity": 2,
+  "state": "closed"
+}

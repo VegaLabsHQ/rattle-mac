@@ -1,0 +1,26 @@
+error: nothing named `missing` is in scope
+ --> rattle/app/root.rt:7:6
+  |
+7 | show(missing(1));
+  |      ^^^^^^^
+
+error: `&str` doesn't implement `Div<u8>`
+  --> rattle/app/root.rt:10:6
+   |
+10 | show(crate::half!("text"));
+   |      ^^^^^^^^^^^^^^^^^^^^
+
+error: expected `u8`, found `&str`
+  --> rattle/app/root.rt:12:13
+   |
+12 | show(double("x"));
+   |             ^^^
+
+error: expected `u16`, found `u8`
+  --> rattle/app/root.rt:16:14
+   |
+16 | let x: u16 = third();
+   |              ^^^^^^^
+
+found 4 errors
+

@@ -1,0 +1,89 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified by VegaLabs from `rattle/tests/ffi/library/src/lib.rt` of the official source (ORIGINS.md).
+
+//! The twin of `tests/ffi/library/src/lib.rt`, whose C `main` is used as it is. The official one calls a function of Rust, and this one
+//! has its own in place of that. Those from `variable_count` on are for `main.c` of this folder.
+
+use std::alloc::{Global, Heap};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::thread;
+
+#[global_allocator]
+static HEAP: Heap = Heap;
+
+static NAMES: [&str; 3] = ["zero", "one", "three"];
+
+unsafe extern "C" {
+    #[link_name = "name_length"]
+    safe fn name_length_by_import(index: usize) -> usize;
+}
+
+fn isqrt(value: u64) -> u64 {
+    let mut root = 0;
+    while (root + 1) * (root + 1) <= value {
+        root += 1;
+    }
+    root
+}
+
+fn numbered<T: Copy>(value: T, count: u64) -> Vec<(u64, T)> {
+    (0..count).map(|index| (index, value)).collect()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn name_length(index: usize) -> usize {
+    NAMES[index].len() + probes::stack_misalignment()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn triangle(count: u64) -> u64 {
+    numbered(1u8, count).iter().map(|(index, one)| *index + *one as u64).sum()
+}
+
+#[unsafe(export_name = "root_on_a_thread")]
+pub extern "C" fn root(value: u64) -> u64 {
+    thread::spawn(move || isqrt(value) + name_length_by_import(1) as u64).join()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn argument_count() -> usize {
+    std::env::args().count()
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn variable_count() -> usize {
+    std::env::vars().count()
+}
+
+static DROPS: AtomicUsize = AtomicUsize::new(0);
+
+struct Kept(Box<u64>);
+
+impl Drop for Kept {
+    fn drop(&mut self) {
+        DROPS.fetch_add(*self.0 as usize, Ordering::SeqCst);
+    }
+}
+
+access::thread_local! {
+    #[uses(Global)]
+    static KEPT: Option<Kept> = None;
+}
+
+/// Has this thread keep a number, which is added to the drops when the thread drops it.
+#[unsafe(no_mangle)]
+pub extern "C" fn keep(number: u64) {
+    KEPT.replace(Some(Kept(Box::new(number))));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn drops() -> usize {
+    DROPS.load(Ordering::SeqCst)
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn descend(depth: u64) -> u64 {
+    let frame = [depth; 3000];
+    if depth == u64::MAX { 0 } else { descend(depth + 1) + frame[(depth % 3000) as usize] }
+}

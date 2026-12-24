@@ -1,0 +1,91 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified by VegaLabs from `rattle/compiler/backend/codegen/baseline/tests/fuzz/src/main.rt` of the official source (ORIGINS.md).
+
+//! Runs programs with the official interpreter, from files as `translate programs` takes them.
+//!
+//! `interpret STEPS FILE...` writes what each `X.mir` prints, and then its exit status in a line, to `X.expected`. That is
+//! what `x64_fuzz` writes for a seed. A program whose behavior isn't defined, or that needs more steps than STEPS, gets no
+//! such file, but a line that says why. So does one whose output depends on a choice that MIR leaves open, such as the
+//! bits of a NaN, since no compiler has to make the same choice.
+
+#![dialect(Rust)]
+
+use base::ItemId;
+use encoding::{Decoder, Encode};
+use interpreter::{Options, Outcome};
+use test_programs::{Program, interpret};
+
+const USAGE: &str = "usage: interpret STEPS FILE.mir...";
+
+const MAGIC: &[u8] = b"VRTMIR01";
+
+/// Each decides all choices in its own way.
+const CHOICES: [u64; 3] = [0, 1, 2];
+
+/// The status that a shell gives a process that dies of SIGILL, and of SIGTRAP.
+const PANICKED: u128 = 132;
+const OVERFLOWED: u128 = 133;
+
+fn read_items<T: Encode>(input: &mut Decoder<'_>) -> Option<Vec<(ItemId, T)>> {
+    let mut items = Vec::new();
+    for _ in 0..u32::decode(input).ok()? {
+        let id = ItemId::from_bits(u64::decode(input).ok()?);
+        items.push((id, T::decode(input).ok()?));
+    }
+    Some(items)
+}
+
+fn read(file: &[u8]) -> Option<Program> {
+    let mut input = Decoder::new(file.strip_prefix(MAGIC)?);
+    let functions = read_items(&mut input)?;
+    let declarations = read_items(&mut input)?;
+    if input.len() > 0 {
+        return None;
+    }
+    Some(Program {
+        functions,
+        declarations,
+    })
+}
+
+/// What the program prints, and then its exit status.
+fn run(program: &Program, seed: u64, steps: u64) -> Result<Vec<u8>, String> {
+    let mut options = Options::new();
+    options.seed = seed;
+    options.limits.max_interpreted_steps = steps;
+    let run = interpret(program, &options);
+    let status = match run.outcome() {
+        Outcome::Returned(status) => status,
+        Outcome::Aborted(mir::AbortKind::UserAbort) => PANICKED,
+        Outcome::Aborted(_) => OVERFLOWED,
+        _ => return Err(format!("{run}").replace("\n", ";")),
+    };
+    let mut output = run.stdout().to_vec();
+    output.extend_from_slice(format!("{status}\n").as_bytes());
+    Ok(output)
+}
+
+fn expected(file: &str, steps: u64) -> Result<Vec<u8>, String> {
+    let bytes = std::fs::read(file).map_err(|error| format!("{error}"))?;
+    let program = read(&bytes).ok_or(String::from("it isn't a program"))?;
+    let output = run(&program, CHOICES[0], steps)?;
+    for seed in &CHOICES[1..] {
+        if run(&program, *seed, steps)? != output {
+            return Err(String::from("its output depends on a choice"));
+        }
+    }
+    Ok(output)
+}
+
+fn main() {
+    let words: Vec<String> = std::env::args().collect();
+    let steps = words.get(1).expect(USAGE).parse::<u64>().expect(USAGE);
+    for file in &words[2..] {
+        let name = file.strip_suffix(".mir").expect(USAGE);
+        match expected(file, steps) {
+            Ok(output) => std::fs::write(&format!("{name}.expected"), &output).expect("the folder is writable"),
+            Err(why) => println!("{file}: {why}"),
+        }
+    }
+}

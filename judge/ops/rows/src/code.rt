@@ -1,0 +1,164 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified by VegaLabs from `rattle/compiler/backend/codegen/quick/tests/vectors/src/writer.rt` of the official source (ORIGINS.md).
+
+//! Writes functions in MIR.
+
+#![dialect(Rust)]
+
+use base::ItemId;
+use mir::{
+    BinaryOp, Body, BodyBuf, Entry, Function, FunctionRef, Generics, IntTy, Intrinsic, List, Local, Mode, Operand,
+    PackedFunction, Place, Projection, Rvalue, Statement, Term, TermBuf, Ty,
+};
+
+pub const WORD: Ty = Ty::Int(IntTy::U64);
+
+/// A function that is being written.
+pub struct Code {
+    terms: TermBuf,
+    parameters: Vec<Ty>,
+    variables: Vec<Ty>,
+    /// The body that is being written comes last, and before it those that it is in.
+    bodies: Vec<BodyBuf>,
+}
+
+impl Code {
+    /// The parameters are the first locals.
+    pub fn new(parameters: &[Ty]) -> Code {
+        Code {
+            terms: TermBuf::new(),
+            parameters: parameters.to_vec(),
+            variables: Vec::new(),
+            bodies: vec![BodyBuf::new()],
+        }
+    }
+
+    pub fn term(&mut self, term: Term<'_>) -> u32 {
+        self.terms.push(&term)
+    }
+
+    pub fn variable(&mut self, ty: Ty) -> Local {
+        self.variables.push(ty);
+        (self.parameters.len() + self.variables.len() - 1) as u32
+    }
+
+    pub fn push(&mut self, statement: Statement<'_>) {
+        self.bodies.last_mut().expect("a body is open").push(&statement);
+    }
+
+    pub fn assign(&mut self, local: Local, value: Operand) {
+        self.push(Statement::Assign(local, Rvalue::Operand(value)));
+    }
+
+    /// Assigns to a new variable.
+    pub fn compute(&mut self, ty: Ty, rvalue: Rvalue<'_>) -> Operand {
+        let local = self.variable(ty);
+        self.push(Statement::Assign(local, rvalue));
+        Operand::Copy(local)
+    }
+
+    pub fn intrinsic(&mut self, ty: Ty, name: Intrinsic<'_>, operands: &[Operand]) -> Operand {
+        self.compute(ty, Rvalue::Intrinsic(name, List::new(operands)))
+    }
+
+    /// An operator on two words that gives a third.
+    pub fn word(&mut self, op: BinaryOp, left: Operand, right: Operand) -> Operand {
+        self.compute(WORD, Rvalue::Binary(op, WORD, left, right))
+    }
+
+    pub fn call(&mut self, ty: Ty, callee: ItemId, arguments: &[Operand]) -> Operand {
+        let local = self.variable(ty);
+        self.push(Statement::Call(
+            local,
+            FunctionRef::Function(callee, List::empty()),
+            List::new(arguments),
+        ));
+        Operand::Copy(local)
+    }
+
+    /// Loads an element of an array of so many that a static holds.
+    pub fn element(&mut self, array: ItemId, ty: Ty, count: usize, index: Operand) -> Operand {
+        let array_ty = Ty::Term(self.term(Term::FixedArray(ty, count as u64)));
+        let pointer = self.compute(Ty::NonNull, Rvalue::StaticPointer(array));
+        let projections = [Projection::Element(index)];
+        let place = Place {
+            pointer,
+            ty: array_ty,
+            projections: List::new(&projections),
+        };
+        self.compute(ty, Rvalue::Load(place))
+    }
+
+    pub fn open(&mut self) {
+        self.bodies.push(BodyBuf::new());
+    }
+
+    fn close(&mut self) -> BodyBuf {
+        self.bodies.pop().expect("a body is open")
+    }
+
+    /// Closes a body that runs only if a `bool` holds.
+    pub fn close_if(&mut self, condition: Operand) {
+        let body = self.close();
+        self.push(Statement::Cond(condition, body.as_body(), Body::empty()));
+    }
+
+    /// Opens a body in which the local that this gives points to storage.
+    pub fn open_storage(&mut self) -> Local {
+        self.open();
+        self.variable(Ty::NonNull)
+    }
+
+    pub fn close_storage(&mut self, pointer: Local, ty: Ty) {
+        let body = self.close();
+        self.push(Statement::WithStorage(pointer, ty, body.as_body()));
+    }
+
+    /// Opens a body that runs so often, and gives the number of the turn, which starts at 0.
+    pub fn open_loop(&mut self, count: u64) -> Operand {
+        let next = self.variable(Ty::Usize);
+        self.assign(next, Operand::Constant(Ty::Usize, 0));
+        self.open();
+        self.open();
+        let turn = self.compute(Ty::Usize, Rvalue::Operand(Operand::Copy(next)));
+        let is_done = self.compute(
+            Ty::Bool,
+            Rvalue::Binary(BinaryOp::Ge, Ty::Usize, turn, Operand::Constant(Ty::Usize, count)),
+        );
+        self.open();
+        self.push(Statement::Exit(1));
+        self.close_if(is_done);
+        let after = Rvalue::Binary(
+            BinaryOp::Add(Mode::Strict),
+            Ty::Usize,
+            turn,
+            Operand::Constant(Ty::Usize, 1),
+        );
+        self.push(Statement::Assign(next, after));
+        turn
+    }
+
+    pub fn close_loop(&mut self) {
+        let body = self.close();
+        self.push(Statement::Loop(body.as_body()));
+        let block = self.close();
+        self.push(Statement::Block(block.as_body()));
+    }
+
+    /// Ends the function with a value.
+    pub fn finish(mut self, result: Ty, value: Operand) -> PackedFunction {
+        self.push(Statement::Return(value));
+        PackedFunction::new(&Function {
+            generics: Generics {
+                parameter_count: 0,
+                terms: self.terms.as_list(),
+            },
+            parameters: List::new(&self.parameters),
+            result,
+            variables: List::new(&self.variables),
+            entry: Entry::Start,
+            body: self.bodies[0].as_body(),
+        })
+    }
+}

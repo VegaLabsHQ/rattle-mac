@@ -1,0 +1,458 @@
+//! The values that operands take. All are bits, which go to a static as they are.
+
+#![dialect(Rust)]
+
+use mir::{Format, IntTy, Ty};
+
+/// A list of values.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Values {
+    /// Every value.
+    Whole,
+    /// Of an operand that is the only one: those next to every power of two, and those halfway between two floats.
+    Alone,
+    /// Of one of two operands: the ends of all types, small numbers and patterns.
+    Edges,
+    /// Of one of three or four operands.
+    Few,
+    /// Of what tells how far to shift.
+    Amounts,
+    /// So many random values, which lean towards the edges, for the operand with this number. A longer list starts
+    /// with a shorter one.
+    Random(u32, usize),
+    /// The same for an amount.
+    RandomAmounts(usize),
+    /// So many random values for the operand with this number, of which each is used with each of the others.
+    Crossed(u32, u32),
+    /// So many random numbers of any length. A divisor isn't 0.
+    Dividends(u32),
+    Divisors(u32),
+}
+
+/// The type whose bits a static has for an operand. A `maybe_nan` has no bits if it is a NaN, and a pointer has an
+/// address.
+pub fn stored(ty: Ty) -> Ty {
+    match ty {
+        Ty::MaybeNan(format) => Ty::Float(format),
+        Ty::RawPointer | Ty::NonNull => Ty::Usize,
+        other => other,
+    }
+}
+
+pub fn width(ty: Ty) -> u32 {
+    match ty {
+        Ty::Unit | Ty::Term(_) => 0,
+        Ty::Bool => 1,
+        Ty::Int(int) => int.width(),
+        Ty::Float(Format::Binary32) | Ty::MaybeNan(Format::Binary32) => 32,
+        Ty::Float(Format::Binary64) | Ty::MaybeNan(Format::Binary64) => 64,
+        Ty::Usize | Ty::Isize | Ty::RawPointer | Ty::NonNull => 64,
+    }
+}
+
+/// The number whose lowest bits are set.
+fn ones(count: u32) -> u128 {
+    if count >= 128 { u128::MAX } else { (1 << count) - 1 }
+}
+
+// `Random` follows `rattle/compiler/backend/codegen/baseline/tests/programs/src/random.rt` of the official source, which has this notice:
+//
+// Copyright 2018 Developers of the Rand project.
+//
+// Licensed under the Apache License, Version 2.0 <LICENSE-APACHE or
+// https://www.apache.org/licenses/LICENSE-2.0> or the MIT license
+// <LICENSE-MIT or https://opensource.org/licenses/MIT>, at your
+// option. This file may not be copied, modified, or distributed
+// except according to those terms.
+// Modified by Anthropic, 2026-12-14
+// Modified by VegaLabs, 2026-12-24
+
+/// SplitMix64.
+struct Random {
+    state: u64,
+}
+
+impl Random {
+    fn word(&mut self) -> u64 {
+        self.state = self.state.wrapping_add(0x9E37_79B9_7F4A_7C15);
+        let mixed = (self.state ^ (self.state >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        let mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+        mixed ^ (mixed >> 31)
+    }
+
+    fn below(&mut self, count: u32) -> u32 {
+        (self.word() % count as u64) as u32
+    }
+
+    fn long(&mut self) -> u128 {
+        (self.word() as u128) << 64 | self.word() as u128
+    }
+
+    /// An integer's bits, which are often next to a power of two or its negation.
+    fn integer(&mut self, width: u32) -> u128 {
+        let power = 1u128 << self.below(width);
+        let near_power = power.wrapping_add(self.below(3) as u128).wrapping_sub(1);
+        let bits = match self.below(8) {
+            0 => self.below(4) as u128,
+            1 => near_power,
+            2 => near_power.wrapping_neg(),
+            3 => (1u128 << (width - 1)).wrapping_add(near_power),
+            4 => self.any_length(width),
+            _ => self.long(),
+        };
+        bits & ones(width)
+    }
+
+    /// A number with any count of bits, which are random.
+    fn any_length(&mut self, width: u32) -> u128 {
+        self.long() & ones(self.below(width) + 1)
+    }
+
+    /// The same, but half of a signed type's are negative.
+    fn any_number(&mut self, ty: Ty) -> u128 {
+        let (width, magnitude) = (width(ty), self.any_length(width(ty)));
+        if matches!(ty, Ty::Int(int) if int.is_signed()) && self.below(2) == 1 {
+            magnitude.wrapping_neg() & ones(width)
+        } else {
+            magnitude
+        }
+    }
+
+    /// A float's bits, which are often a zero, an infinity, a NaN, a tie or the end of an integer type.
+    fn float(&mut self, format: Format) -> u128 {
+        let shape = Shape::of(format);
+        let exponent = match self.below(8) {
+            0 => 0,
+            1 => 2 * shape.bias + 1,
+            2 => self.below(2 * shape.bias + 1),
+            3 => shape.bias + [7, 15, 22, 23, 31, 32, 51, 52, 62, 63, 64, 127][self.below(12) as usize],
+            4 => shape.bias + self.below(65),
+            _ => shape.bias - 2 + self.below(5),
+        };
+        let fraction = if self.below(4) == 0 {
+            0
+        } else {
+            self.integer(shape.fraction_width)
+        };
+        shape.bits(self.below(2) == 1, exponent, fraction)
+    }
+}
+
+/// The parts of a float.
+struct Shape {
+    fraction_width: u32,
+    bias: u32,
+}
+
+impl Shape {
+    fn of(format: Format) -> Shape {
+        match format {
+            Format::Binary32 => Shape {
+                fraction_width: 23,
+                bias: 127,
+            },
+            Format::Binary64 => Shape {
+                fraction_width: 52,
+                bias: 1023,
+            },
+        }
+    }
+
+    fn bits(&self, is_negative: bool, exponent: u32, fraction: u128) -> u128 {
+        let largest = 2 * self.bias + 1;
+        ((is_negative as u128) * (largest as u128 + 1) | exponent as u128) << self.fraction_width | fraction
+    }
+
+    /// Two to this power, or 0 if it has no such exponent.
+    fn power(&self, exponent: i32) -> u128 {
+        let biased = exponent + self.bias as i32;
+        if biased > 0 && biased <= 2 * self.bias as i32 {
+            (biased as u128) << self.fraction_width
+        } else {
+            0
+        }
+    }
+}
+
+/// Each number and its negation, at a width, and each only once.
+fn with_negations(numbers: &[u128], width: u32) -> Vec<u128> {
+    let mut all = Vec::new();
+    for &number in numbers {
+        for bits in [number & ones(width), number.wrapping_neg() & ones(width)] {
+            if !all.contains(&bits) {
+                all.push(bits);
+            }
+        }
+    }
+    all
+}
+
+/// The widths of the integer types and of the floats' fractions, and what is next to them.
+const PLACES: [u32; 13] = [4, 7, 8, 15, 16, 24, 31, 32, 53, 63, 64, 126, 127];
+
+fn integer_edges(width: u32) -> Vec<u128> {
+    let mut numbers = vec![
+        0,
+        1,
+        2,
+        3,
+        10,
+        0x5555_5555_5555_5555_5555_5555_5555_5555,
+        0x0123_4567_89AB_CDEF_1032_5476_98BA_DCFE,
+    ];
+    for place in PLACES {
+        if place < width {
+            numbers.extend_from_slice(&[(1 << place) - 1, 1 << place, (1 << place) + 1]);
+        }
+    }
+    with_negations(&numbers, width)
+}
+
+fn few_integers(width: u32) -> Vec<u128> {
+    let most = ones(width - 1);
+    with_negations(
+        &[
+            0,
+            1,
+            2,
+            most,
+            most + 1,
+            most / 3 + 1,
+            0x0123_4567_89AB_CDEF_1032_5476_98BA_DCFE,
+        ],
+        width,
+    )
+}
+
+/// All that is next to a power of two, and what lies halfway between two floats.
+fn lone_integers(width: u32) -> Vec<u128> {
+    let mut numbers = vec![0];
+    for place in 0..width {
+        let power = 1u128 << place;
+        numbers.extend_from_slice(&[power - 1, power, power + 1, power + power / 2]);
+        for precision in [24, 53] {
+            if place >= precision {
+                let half = power >> precision;
+                for near in [half, 3 * half] {
+                    numbers.extend_from_slice(&[power + near - 1, power + near, power + near + 1]);
+                }
+            }
+        }
+    }
+    with_negations(&numbers, width)
+}
+
+/// Around each width, and the ends of the type.
+fn amounts(width: u32) -> Vec<u128> {
+    let mut numbers: Vec<u128> = (0..18).collect();
+    for own in [32, 64, 128] {
+        numbers.extend_from_slice(&[own - 1, own, own + 1]);
+    }
+    numbers.extend_from_slice(&[
+        24,
+        48,
+        100,
+        255,
+        256,
+        1 << 31,
+        1 << 32,
+        1 << 63,
+        1 << 64,
+        ones(width - 1),
+        ones(width - 1) + 1,
+    ]);
+    numbers.retain(|it| *it <= ones(width));
+    with_negations(&numbers, width)
+}
+
+/// Both signs of each.
+fn signed(magnitudes: &[u128], width: u32) -> Vec<u128> {
+    let mut all = Vec::new();
+    for &magnitude in magnitudes {
+        for bits in [magnitude, magnitude | 1 << (width - 1)] {
+            if !all.contains(&bits) {
+                all.push(bits);
+            }
+        }
+    }
+    all
+}
+
+fn float_edges(format: Format) -> Vec<u128> {
+    let shape = Shape::of(format);
+    let (unit, infinity) = (
+        1u128 << shape.fraction_width,
+        shape.power(shape.bias as i32) + (1 << shape.fraction_width),
+    );
+    let mut magnitudes = vec![
+        // The smallest numbers, on both sides of the smallest normal one.
+        0,
+        1,
+        2,
+        unit / 2,
+        unit - 1,
+        unit,
+        unit + 1,
+        // The largest, the infinity and NaNs: two signaling ones, the usual one and two others.
+        infinity - unit,
+        infinity - 2,
+        infinity - 1,
+        infinity,
+        infinity + 1,
+        infinity + unit / 2 - 1,
+        infinity + unit / 2,
+        infinity + unit / 2 + 1,
+        infinity + unit - 1,
+    ];
+    // Around 0.5, 1 and 2, ties of rounding to a whole number, and where a format has no more fractions.
+    let one = shape.power(0);
+    magnitudes.extend_from_slice(&[
+        one - unit - 1,
+        one - unit,
+        one - unit + 1,
+        one - 1,
+        one,
+        one + 1,
+        one + unit / 2,
+        one + unit,
+        one + unit + unit / 4,
+        one + unit + unit / 2,
+        one + unit + 3 * unit / 4,
+    ]);
+    let whole = shape.fraction_width as i32;
+    for power in [whole - 1, whole, whole + 1, 7, 8, 15, 16, 31, 32, 63, 64, 127] {
+        let bits = shape.power(power);
+        magnitudes.extend_from_slice(&[bits - 1, bits, bits + 1]);
+    }
+    magnitudes.extend_from_slice(&match format {
+        Format::Binary32 => [0x3DCC_CCCD, 0x5BB1_A2BC, 0x4040_0000 + 1],
+        // 0.1, 1e17 and the largest `f32`.
+        Format::Binary64 => [0x3FB9_9999_9999_999A, 0x4376_3457_85D8_A000, 0x47EF_FFFF_E000_0000],
+    });
+    signed(&magnitudes, width(Ty::Float(format)))
+}
+
+fn few_floats(format: Format) -> Vec<u128> {
+    let shape = Shape::of(format);
+    let (unit, one) = (1u128 << shape.fraction_width, shape.power(0));
+    let infinity = shape.power(shape.bias as i32) + unit;
+    let magnitudes = [
+        0,
+        1,
+        unit - 1,
+        unit,
+        one,
+        one + 1,
+        one - 1,
+        one + unit / 2,
+        one + unit + unit / 2,
+        shape.power(-(shape.fraction_width as i32) - 1),
+        shape.power(shape.fraction_width as i32) + 1,
+        infinity - 1,
+        infinity,
+        infinity + 1,
+        infinity + unit / 2,
+    ];
+    signed(&magnitudes, width(Ty::Float(format)))
+}
+
+/// The edges, and the same few fractions with each exponent. There are more of these where a cast could care.
+fn lone_floats(format: Format) -> Vec<u128> {
+    let shape = Shape::of(format);
+    let unit = 1u128 << shape.fraction_width;
+    // What lies halfway between two floats of the smaller format, and what is next to that.
+    let tie = 1u128 << (shape.fraction_width - 23) >> 1;
+    let mut magnitudes = Vec::new();
+    let largest = shape.bias as i32;
+    for exponent in 1 - largest..largest + 1 {
+        let power = shape.power(exponent);
+        if exponent < -151 || exponent > 129 {
+            magnitudes.extend_from_slice(&[power, power + unit / 2 + 1, power + unit - 1]);
+        } else {
+            for fraction in [
+                0,
+                1,
+                unit / 4,
+                unit / 2,
+                3 * unit / 4,
+                unit - 1,
+                tie,
+                tie + 1,
+                3 * tie,
+                (3 * tie).max(1) - 1,
+            ] {
+                magnitudes.push(power + fraction);
+            }
+        }
+    }
+    let mut all = float_edges(format);
+    all.append(&mut signed(&magnitudes, width(Ty::Float(format))));
+    all
+}
+
+fn random_values(ty: Ty, count: usize, stream: u64, mut next: impl FnMut(&mut Random) -> u128) -> Vec<u128> {
+    // Each list has its own numbers.
+    let mut random = Random {
+        state: stream << 32 | width(ty) as u64,
+    };
+    let mut all = Vec::with_capacity(count);
+    while all.len() < count {
+        let bits = next(&mut random);
+        if ty != Ty::NonNull || bits != 0 {
+            all.push(bits);
+        }
+    }
+    all
+}
+
+fn random_value(random: &mut Random, ty: Ty) -> u128 {
+    match ty {
+        Ty::Bool => random.below(2) as u128,
+        Ty::Float(format) | Ty::MaybeNan(format) => random.float(format),
+        _ => random.integer(width(ty)),
+    }
+}
+
+/// The bits of a list's values, for an operand of this type.
+pub fn values(list: Values, ty: Ty) -> Vec<u128> {
+    let width = width(ty);
+    let mut all = match (list, ty) {
+        (Values::Whole, _) => (0..1 << width).collect(),
+        (Values::Random(operand, count), _) => random_values(ty, count, operand as u64, |it| random_value(it, ty)),
+        (Values::RandomAmounts(count), _) => random_values(ty, count, 10, |it| {
+            if it.below(4) == 0 {
+                it.integer(width)
+            } else {
+                it.below(130) as u128 & ones(width)
+            }
+        }),
+        (Values::Crossed(operand, count), _) => {
+            random_values(ty, count as usize, 20 + operand as u64, |it| random_value(it, ty))
+        }
+        (Values::Dividends(count), _) => random_values(ty, count as usize, 30, |it| it.any_number(ty)),
+        (Values::Divisors(count), _) => random_values(ty, count as usize, 31, |it| it.any_number(ty).max(1)),
+        (_, Ty::Bool) => vec![0, 1],
+        (Values::Alone, Ty::Float(format) | Ty::MaybeNan(format)) => lone_floats(format),
+        (Values::Few, Ty::Float(format) | Ty::MaybeNan(format)) => few_floats(format),
+        (_, Ty::Float(format) | Ty::MaybeNan(format)) => float_edges(format),
+        (Values::Alone, _) => lone_integers(width),
+        (Values::Few, _) => few_integers(width),
+        (Values::Amounts, _) => amounts(width),
+        (Values::Edges, _) => integer_edges(width),
+    };
+    if ty == Ty::NonNull {
+        all.retain(|it| *it != 0);
+    }
+    all
+}
+
+/// The number of the pattern that a sweep over all `f32` has at a place. It is odd, so each pattern has one place.
+pub const STRIDE: u32 = 0x9E37_79B1;
+
+pub fn is_binary32(ty: Ty) -> bool {
+    matches!(ty, Ty::Float(Format::Binary32) | Ty::MaybeNan(Format::Binary32))
+}
+
+pub fn is_wide_integer(ty: Ty) -> bool {
+    matches!(ty, Ty::Int(IntTy::U128 | IntTy::I128))
+}

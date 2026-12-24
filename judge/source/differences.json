@@ -1,0 +1,289 @@
+[
+  {
+    "id": "os-error-numbers",
+    "group": "front-end",
+    "known": "library/std/README.md: the errors have the numbers of Linux, with the texts of LLVM's C library",
+    "what": "The official library is made for Linux, so an io::Error of our programs has the number and the text that Linux gives an error, and not those of macOS. The kind is the same. In the other direction, Error::from_raw_os_error makes the error that Linux has for the number.",
+    "rule": "Compare io::Error by its kind(). Never compare, store or print raw_os_error(), nor an io::Error with {:?} or {} in what a test compares. Never make an error of a number: use Error::from(ErrorKind).",
+    "example": {
+      "source": "pub fn run() { println!(\"{:?}\", std::fs::read(\"a\".repeat(256)).map_err(|e| (e.kind(), e.raw_os_error()))); }",
+      "rustc": "Err((InvalidFilename, Some(63)))",
+      "ours": "Err((InvalidFilename, Some(36)))"
+    },
+    "programs": {
+      "//tests/library/io:streams": "3e1dcc860799",
+      "//tests/library/io:unknown_codes": "3ad8e5b36bb0"
+    }
+  },
+  {
+    "id": "removing-a-folder-as-a-file",
+    "group": "front-end",
+    "known": "new",
+    "what": "macOS says that a folder may not be removed as a file for lack of permission, and Linux says that it is a folder. Our runtime answers as Linux does.",
+    "rule": "Before fs::remove_file, know that the path is a file. Do not tell a folder from a file by the kind of the error.",
+    "example": {
+      "source": "pub fn run() { println!(\"{:?}\", std::fs::remove_file(\"folder\").map_err(|e| e.kind())); }",
+      "rustc": "Err(PermissionDenied)",
+      "ours": "Err(IsADirectory)"
+    },
+    "signs": { "source": ["remove_file"], "expected": "(?i:permission ?denied|not permitted)", "actual": "(?i:is ?a ?directory)" }
+  },
+  {
+    "id": "equal-pointers-compare-their-contents",
+    "group": "front-end",
+    "known": "library/std/README.md: == of an Rc or an Arc looks at the contents even when both are one allocation",
+    "what": "For a type that is Eq, rustc's == of two Rc or Arc with one allocation is true without a call. The official library always calls the == of the contents. So it overflows the stack if a value holds itself by way of an Rc.",
+    "rule": "An impl of PartialEq has no effect besides its result, and is reflexive if the type is Eq. Where a large value is compared behind an Rc or an Arc, ask Arc::ptr_eq first.",
+    "example": {
+      "source": "pub fn run() { let a = std::sync::Arc::new(loud(1)); show(&(a == a)); }",
+      "rustc": "new 1#1\ntrue: bool\ndrop #1",
+      "ours": "new 1#1\neq #1 #1\ntrue: bool\ndrop #1"
+    },
+    "signs": { "source": ["\\b(Arc|Rc)\\b", "==|!=|\\beq\\b|\\bne\\b"], "expected": "^$", "actual": "^(eq #\\d+ #\\d+\\n?)+$" }
+  },
+  {
+    "id": "array-taken-apart-on-some-paths",
+    "group": "front-end",
+    "known": "tests/dialect/README.md: What is left of an array after a pattern has moved some of its elements is dropped from first to last, on every path",
+    "what": "If a pattern moves some elements out of an array on one path, rustc drops those that it would have moved apart from the others, also on the paths that never reach the pattern. Our compiler drops all from first to last.",
+    "rule": "Do not take an array of values with a Drop impl apart by a pattern with .. or _ if the order of the drops matters. Use into_iter(), or a struct with named fields.",
+    "example": {
+      "source": "fn f(flag: bool) { let v = [loud(1), loud(2), loud(3)]; if flag { let [.., _b] = v; } } pub fn run() { f(false); }",
+      "rustc": "new 1#1\nnew 2#2\nnew 3#3\ndrop #3\ndrop #1\ndrop #2",
+      "ours": "new 1#1\nnew 2#2\nnew 3#3\ndrop #1\ndrop #2\ndrop #3"
+    },
+    "signs": { "source": ["^ *(if let |let )?\\[.*\\] *(if .*)?(=|\\|)"], "expected": "^(drop #\\d+\\n?)*$", "actual": "^(drop #\\d+\\n?)*$" }
+  },
+  {
+    "id": "precision-of-powi",
+    "group": "rustc-levels",
+    "known": "new",
+    "what": "Rust does not say how precise powi is. With optimization, rustc computes a call with constants itself, and the result can differ from that of the function which it calls otherwise: in the last digit, or by a number so small that the function gives 0 for it. What is computed from that can then even be a NaN.",
+    "rule": "Do not use powi, nor any other function of f32 and f64 whose documentation says that its precision is unspecified. Use functions that are written in the language, such as those of the crate libm.",
+    "example": {
+      "source": "pub fn run() { println!(\"{:?}\", 1e-40f64.powi(-2)); }",
+      "rustc": "1.0000000000000003e80",
+      "rustcRelease": "1.0000000000000001e80",
+      "ours": "1.0000000000000003e80"
+    },
+    "signs": { "source": ["\\bpowi\\("], "expected": "^([+-]?\\d+\\.?\\d*(e-?\\d+)?|NaN|-?inf|0b[01]+|0o[0-7]+|0x[0-9a-fA-F]+)(: [fiu]\\w+)?$", "actual": "^([+-]?\\d+\\.?\\d*(e-?\\d+)?|NaN|-?inf|0b[01]+|0o[0-7]+|0x[0-9a-fA-F]+)(: [fiu]\\w+)?$" }
+  },
+  {
+    "id": "order-of-comparisons-in-a-heap",
+    "group": "front-end",
+    "known": "library/core/README.md: neither the maps and the heap nor strip_prefix promise how often, in which order or with which sides they compare",
+    "what": "When a BinaryHeap moves a value up, rustc's library asks whether the value is at most its parent, and the official library asks the parent. The order of the heap is the same for every type whose order is a total one.",
+    "rule": "An impl of Ord or PartialOrd has no effect besides its result, and is a total order. Never put f32 or f64 behind an Ord that is none, such as one that calls a NaN equal to everything.",
+    "example": {
+      "source": "pub fn run() { let _h = std::collections::BinaryHeap::from([loud(2), loud(0), loud(3)]); }",
+      "rustc": "new 2#1\nnew 0#2\nnew 3#3\npartial_cmp #2 #3\npartial_cmp #1 #3\ndrop #3\ndrop #2\ndrop #1",
+      "ours": "new 2#1\nnew 0#2\nnew 3#3\npartial_cmp #2 #3\npartial_cmp #3 #1\ndrop #3\ndrop #2\ndrop #1"
+    },
+    "signs": { "source": ["\\bBinaryHeap\\b"], "expected": "^(partial_cmp|cmp) #\\d+ #\\d+$", "actual": "^(partial_cmp|cmp) #\\d+ #\\d+$" }
+  },
+  {
+    "id": "operands-of-an-equality-in-slices",
+    "group": "front-end",
+    "known": "library/core/README.md: neither the maps and the heap nor strip_prefix promise how often, in which order or with which sides they compare",
+    "what": "strip_prefix and strip_suffix of a slice ask with the element of the slice on the left in rustc's library, and with that of the pattern on the left in the official one.",
+    "rule": "An impl of PartialEq has no effect besides its result, and gives the same with its operands swapped.",
+    "example": {
+      "source": "pub fn run() { let _ = [loud(1), loud(2)].strip_suffix(&[loud(2)]); }",
+      "rustc": "new 1#1\nnew 2#2\nnew 2#3\neq #2 #3\ndrop #3\ndrop #1\ndrop #2",
+      "ours": "new 1#1\nnew 2#2\nnew 2#3\neq #3 #2\ndrop #3\ndrop #1\ndrop #2"
+    },
+    "signs": { "source": ["\\bstrip_(suffix|prefix)\\b"], "expected": "^eq #\\d+ #\\d+$", "actual": "^eq #\\d+ #\\d+$" }
+  },
+  {
+    "id": "duplicates-in-a-collected-map",
+    "group": "front-end",
+    "known": "tests/dialect/README.md: Collecting into a BTreeMap or a BTreeSet drops duplicates by cmp, and never asks ==",
+    "what": "While it builds a BTreeMap or a BTreeSet of many keys, rustc's library sorts by the operators and finds duplicates by ==. The official one only asks cmp.",
+    "rule": "The impls of PartialEq, PartialOrd and Ord of a key agree with each other: a == b exactly when a.cmp(&b) is Equal.",
+    "example": {
+      "source": "pub fn run() { let _s = std::collections::BTreeSet::from([loud(1), loud(1)]); }",
+      "rustc": "new 1#1\nnew 1#2\npartial_cmp #2 #1\neq #1 #2\ndrop #1\ndrop #2",
+      "ours": "new 1#1\nnew 1#2\ncmp #2 #1\ncmp #1 #2\ndrop #1\ndrop #2"
+    },
+    "signs": { "source": ["\\bBTree(Map|Set)\\b"], "expected": "^((partial_cmp|cmp|eq) #\\d+ #\\d+\\n?)*$", "actual": "^((partial_cmp|cmp|eq) #\\d+ #\\d+\\n?)*$" }
+  },
+  {
+    "id": "ends-of-an-ordered-map",
+    "group": "front-end",
+    "known": "library/std/README.md: in the dialect, min and max of a map's keys or entries take the ends of the map",
+    "what": "The smallest and the largest key of a BTreeMap's or a BTreeSet's into_iter() are found with comparisons in rustc's library, and without any in the official one.",
+    "rule": "An impl of Ord has no effect besides its result. Use first_key_value() and last_key_value() for the ends of a map.",
+    "example": {
+      "source": "pub fn run() { let s = std::collections::BTreeSet::from([loud(1), loud(2)]); println!(\"-\"); s.into_iter().min(); }",
+      "rustc": "new 1#1\nnew 2#2\npartial_cmp #2 #1\neq #1 #2\n-\ncmp #1 #2\ndrop #2\ndrop #1",
+      "ours": "new 1#1\nnew 2#2\ncmp #2 #1\ncmp #1 #2\n-\ndrop #2\ndrop #1"
+    },
+    "signs": { "source": ["\\bBTree(Map|Set)\\b", "\\b(min|max)\\(\\)"], "expected": "^(cmp #\\d+ #\\d+\\n?)+$", "actual": "^$" },
+    "programs": {
+      "//tests/dialect/tree_model:tree_model": "1820b6a92bc0"
+    }
+  },
+  {
+    "id": "sign-of-a-zero-from-min-and-max",
+    "group": "front-end",
+    "known": "new",
+    "what": "Rust leaves open which zero min and max give for a positive and a negative one. rustc gives the larger one for max and the smaller one for min on ARM64, and the official library gives the second operand.",
+    "rule": "Do not use min, max or clamp of f32 and f64 where a zero can come out whose sign matters, such as before a division, atan2, copysign or a comparison of bits. Use a function of your own that orders the zeros.",
+    "example": {
+      "source": "pub fn run() { println!(\"{:?} {:?}\", 0.0f64.max(-0.0), (-0.0f64).min(0.0)); }",
+      "rustc": "0.0 -0.0",
+      "ours": "-0.0 0.0"
+    },
+    "signs": { "source": ["\\b(min|max|clamp)\\("], "expected": "^-?0\\.0(: f(32|64))?$", "actual": "^-?0\\.0(: f(32|64))?$" }
+  },
+  {
+    "id": "precision-of-float-functions",
+    "group": "front-end",
+    "known": "library/core/README.md: the exponentials, logarithms, powers and trigonometric functions of floats may miss the nearest float",
+    "what": "rustc's programs call the functions of macOS for sin, tan, exp, ln, powf and the like, and ours have those of the official library. The last digits differ.",
+    "rule": "Do not use the functions of f32 and f64 that Rust documents with an unspecified precision. Use functions that are written in the language, such as those of the crate libm, whose bits are the same in both.",
+    "example": {
+      "source": "pub fn run() { println!(\"{:?}\", std::hint::black_box(1.0f64 / 7.0).tan()); }",
+      "rustc": "0.1438369594361909",
+      "ours": "0.14383695943619093"
+    },
+    "signs": { "source": ["(\\.|\\bf(32|64)::)(sin|cos|tan|asin|acos|atan|atan2|sinh|cosh|tanh|asinh|acosh|atanh|exp|exp2|exp_m1|ln|ln_1p|log|log2|log10|powf|cbrt|hypot)\\("], "expected": "^[+-]?(\\d+\\.\\d*(e-?\\d+)?|\\d+e-?\\d+)(: f(32|64))?$", "actual": "^[+-]?(\\d+\\.\\d*(e-?\\d+)?|\\d+e-?\\d+)(: f(32|64))?$" },
+    "programs": {
+      "//tests/library/floats:exp": "df835b1324d8",
+      "//tests/library/floats:trig": "226c3e65288c"
+    }
+  },
+  {
+    "id": "capacity-of-collections",
+    "group": "front-end",
+    "known": "new",
+    "what": "A HashMap, and what else has a capacity, may grow to another size in the two libraries.",
+    "rule": "Never print, store or compare capacity(), nor let what a program does depend on it.",
+    "example": {
+      "source": "pub fn run() { let mut m = std::collections::HashMap::new(); m.insert(1u32, ()); println!(\"{}\", m.capacity()); }",
+      "rustc": "3",
+      "ours": "4"
+    },
+    "signs": { "source": ["\\bcapacity\\(\\)"], "expected": "^\\d+(: usize)?$", "actual": "^\\d+(: usize)?$" },
+    "programs": {
+      "//tests/library/collections:weak_hashers": "1820b6a92bc0",
+      "//tests/library/queues:first_capacities": "5850f8ff87c9"
+    }
+  },
+  {
+    "id": "names-of-the-platform",
+    "group": "front-end",
+    "known": "new",
+    "what": "std::env::consts of our programs names Linux on x86-64, since that is what the official library is made for.",
+    "rule": "Never use std::env::consts. Ask cfg!(target_os = \"..\") and cfg!(target_arch = \"..\"), which are right in both.",
+    "example": {
+      "source": "pub fn run() { println!(\"{} {}\", std::env::consts::OS, std::env::consts::ARCH); }",
+      "rustc": "macos aarch64",
+      "ours": "linux x86_64"
+    },
+    "signs": { "source": ["\\benv::consts\\b"], "expected": "macos|aarch64|dylib", "actual": "linux|x86_64|so" },
+    "programs": {
+      "//tests/library/process:variables": "4e992467a1bf"
+    }
+  },
+  {
+    "id": "no-backtraces",
+    "group": "front-end",
+    "known": "library/std/README.md: a Backtrace has no frames, and is never captured",
+    "what": "std::backtrace never captures anything in our programs.",
+    "rule": "Do not use std::backtrace. Read the crash report or the .dSYM.",
+    "example": {
+      "source": "pub fn run() { println!(\"{:?}\", std::backtrace::Backtrace::force_capture().status()); }",
+      "rustc": "Captured",
+      "ours": "Unsupported"
+    },
+    "signs": { "source": ["\\bBacktrace\\b"], "expected": "Captured|Disabled", "actual": "Unsupported" },
+    "programs": {
+      "//tests/library/errors:backtraces": "1820b6a92bc0"
+    }
+  },
+  {
+    "id": "length-of-a-socket-path",
+    "group": "front-end",
+    "known": "new",
+    "what": "The path of a Unix socket may have 107 bytes in the official library, as on Linux, and 103 on macOS.",
+    "rule": "Keep the path of a Unix socket below 104 bytes.",
+    "example": {
+      "source": "pub fn run() { println!(\"{}\", std::os::unix::net::SocketAddr::from_pathname(\"a\".repeat(105)).is_ok()); }",
+      "rustc": "false",
+      "ours": "true"
+    },
+    "signs": { "source": ["\\bSocketAddr::from_pathname\\b|\\bUnix(Listener|Stream|Datagram)\\b"], "expected": "false|Err", "actual": "true|Ok" },
+    "programs": {
+      "//tests/library/net:unix_names": "267e6151bf41"
+    }
+  },
+  {
+    "id": "hash-of-a-path",
+    "group": "front-end",
+    "known": "library/std/README.md: DefaultHasher gives other numbers for a PathBuf, an Ipv4Addr and an Ordering",
+    "what": "What a Path, an Ipv4Addr or an Ordering gives a hasher is not the same in the two libraries.",
+    "rule": "Never store, print or compare the result of a Hash impl of the standard library. Use a hash that your program defines for what is kept.",
+    "example": {
+      "source": "use std::{hash::{DefaultHasher, Hash, Hasher}, path::Path}; fn hash(a: &str, b: &str) -> u64 { let mut h = DefaultHasher::new(); Path::new(a).hash(&mut h); Path::new(b).hash(&mut h); h.finish() } pub fn run() { println!(\"{}\", hash(\"/\", \"\") == hash(\"\", \"/\")); }",
+      "rustc": "true",
+      "ours": "false"
+    },
+    "signs": { "source": ["\\bPath(Buf)?\\b|\\bIpv4Addr\\b", "\\bhash\\("], "expected": "^(true|false|\\d{8,20})(: (bool|u64))?$", "actual": "^(true|false|\\d{8,20})(: (bool|u64))?$" },
+    "programs": {
+      "//tests/library/paths:hashes": "41a458464163"
+    }
+  },
+  {
+    "id": "size-of-the-stack",
+    "group": "rustc-levels",
+    "known": "new",
+    "what": "How deep a recursion may go depends on the size of its frames, which changes with the optimization. A main thread has 8 MiB with rustc and 64 MiB in our programs.",
+    "rule": "No recursion whose depth depends on data, unless a limit keeps it below some hundreds, and no array on the stack that is larger than some KiB.",
+    "example": {
+      "source": "fn deep(n: u32) -> u64 { let a = [n; 40]; let b = [n; 40]; if n == 0 { return u64::from(a[1] + b[2]); } 1 + deep(n - 1) } pub fn run() { println!(\"{}\", deep(20_000)); }",
+      "rustc": "\na stack overflow",
+      "rustcRelease": "20000",
+      "ours": "20000"
+    },
+    "signs": { "source": ["\\bfn (\\w+)[\\s\\S]*\\b\\1\\("], "expected": "a stack overflow|exit status 0", "actual": "a stack overflow|exit status 0" },
+    "programs": {
+      "//tests/dialect/accepted/shared_recursion:shared_recursion": "1fbf214644d4",
+      "//tests/library/trees:long_array": "b6edc9634b30"
+    }
+  },
+  {
+    "id": "address-of-a-new-allocation",
+    "group": "rustc-levels",
+    "known": "new",
+    "what": "Whether a new allocation gets the address of one that was freed before is up to the optimizer and to the allocator. rustc leaves out allocations that it doesn't need, and the allocator of macOS answers differently from run to run.",
+    "rule": "Never compare, store or hash an address of something that may be gone, nor take an address for an identity. Use an id.",
+    "example": {
+      "source": "pub fn run() { let a = Box::new(1u32); let p = &*a as *const u32 as usize; drop(a); let b = Box::new(2u32); println!(\"{}\", p == &*b as *const u32 as usize); }",
+      "rustc": "true",
+      "rustcRelease": "false",
+      "ours": "true"
+    },
+    "signs": { "source": ["\\bas \\*(const|mut) [^;]*\\bas usize\\b|\\bas_ptr\\(\\)|\\baddr\\(\\)|\\bptr::(addr_)?eq\\("], "expected": "^(true|false)(: bool)?$", "actual": "^(true|false)(: bool)?$" },
+    "programs": {
+      "//tests/library/pointers/heap:reuse": "unsettled"
+    }
+  },
+  {
+    "id": "alignment-of-thread-locals",
+    "group": "front-end",
+    "known": "new",
+    "what": "On macOS a thread local of rustc's programs may lie at an address that is no multiple of its alignment, if that is large. Ours are aligned.",
+    "rule": "No thread_local! of a type with an alignment above 16. Put it into a Box.",
+    "example": {
+      "source": "#[repr(align(4096))] struct Page(#[allow(dead_code)] u8); thread_local! { static PAGE: Page = const { Page(1) }; } pub fn run() { println!(\"{}\", std::thread::spawn(|| PAGE.with(|p| p as *const Page as usize % 4096 == 0)).join().unwrap()); }",
+      "rustc": "false",
+      "rustcRelease": "true",
+      "ours": "true"
+    },
+    "signs": { "source": ["\\bthread_local!", "\\balign\\("], "expected": "false|true|\\d", "actual": "false|true|\\d" },
+    "programs": {
+      "//tests/language/aligned:addresses": "a6aa9058f144"
+    }
+  }
+]

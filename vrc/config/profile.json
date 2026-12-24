@@ -1,0 +1,27 @@
+{
+  "all": {
+    "compile": ["-ffp-contract=off", "-Wno-override-module"],
+    "link": ["-ffp-contract=off", "-Wl,-stack_size,0x4000000"],
+    "why": "A product and a sum are rounded one after the other, as the official semantics has them. The modules name the oldest system that translate knows, and clang takes the one of the manifest. Only the linker can choose the stack of the first thread."
+  },
+  "dev": {
+    "compile": ["-O1", "-fvectorize", "-fslp-vectorize", "-mno-outline", "-fno-optimize-sibling-calls"],
+    "link": ["-O1"],
+    "why": "Someone waits for each build, but the program also has to run fast enough at this level. The two kinds of vectors take 1% more of clang's time, and products of matrices then take 0.67 times as long. At -O1 Apple's clang moves instructions that several functions share to a function of its own. A crash there has lost its line, and its function has no name. A function that ends with a call keeps its frame, as `keeps_frames` of `translate` has it for our own. So an endless recursion runs out of stack, and a crash report has every caller."
+  },
+  "release": {
+    "compile": ["-O3", "-flto=thin"],
+    "link": ["-O3", "-flto=thin", "-Wl,-dead_strip", "-Wl,-mllvm,-import-instr-limit=256"],
+    "why": "Functions are inlined across modules, which are small here so that few of them change in an edit. So more calls leave a module than in C or Rust, for which LLVM's limit of 100 instructions was chosen: a function that is larger isn't looked at for inlining elsewhere. 256 is the size up to which the official compiler inlines what asks for it, as `INSISTENT_SIZE` of `translate` has it. The kernel `hash_map` then takes 0.85 times as many instructions. To link a program of 200,000 lines takes 1.5 times as much of the processor's time, and it is 2% larger."
+  },
+  "address": {
+    "compile": ["-fsanitize=address", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls"],
+    "link": ["-fsanitize=address"],
+    "why": "The checks of `--sanitize address`. A report finds the callers of a function by the frame pointers, and needs the frame of each. Our own functions have both by attributes, and this is for C."
+  },
+  "thread": {
+    "compile": ["-fsanitize=thread", "-fno-optimize-sibling-calls"],
+    "link": ["-fsanitize=thread"],
+    "why": "The checks of `--sanitize thread`."
+  }
+}

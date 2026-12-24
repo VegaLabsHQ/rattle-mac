@@ -1,0 +1,18 @@
+# Copyright 2026 Anthropic PBC
+# SPDX-License-Identifier: Apache-2.0
+# Modified by VegaLabs from `rattle/bootstrap/image/Cargo.toml` of the official source (ORIGINS.md).
+
+# The official facade over AnTT, whose sources have no manifest of their own. `chain/antt.ts` copies them to `src`.
+
+[package]
+name = "antt-facade"
+edition = "2024"
+publish = false
+
+[dependencies]
+antt-elab = { path = "../antt/crates/antt-elab" }
+antt-meter = { path = "../antt/crates/antt-meter" }
+antt-native = { path = "../antt/crates/antt-native" }
+antt-process-sys = { path = "../antt/crates/antt-process-sys" }
+antt-terms = { path = "../antt/crates/antt-terms" }
+antt-text = { path = "../antt/crates/antt-text" }

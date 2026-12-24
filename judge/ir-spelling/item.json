@@ -1,0 +1,8 @@
+{
+  "id": "ir-spelling",
+  "command": ["node", "judge/ir-spelling/run.ts"],
+  "tiers": { "quick": ["--seeds", "1..20"], "change": ["--large", "--seeds", "1..200,1000001..1000100,1000000001..1000000100"], "adoption": ["--large", "--seeds", "1..200,1000001..1000100,1000000001..1000000100"] },
+  "seconds": 1800,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "antt-link/", "chain/", "judge/kernels/", "judge/mir/", "judge/sample/", "patches/", "pins/", "runtime/", "translate/", "vrc/config/"]
+}

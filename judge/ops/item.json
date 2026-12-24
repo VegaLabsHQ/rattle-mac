@@ -1,0 +1,12 @@
+{
+  "id": "ops",
+  "command": ["node", "judge/ops/run.ts", "--jobs", "8"],
+  "tiers": {
+    "quick": ["--tier", "quick"],
+    "change": ["--tier", "change", "--levels", "O1,O3,llvm-O3"],
+    "adoption": ["--tier", "adoption", "--levels", "O1,O3,llvm-O3"]
+  },
+  "seconds": 14400,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "antt-link/", "chain/", "judge/mir/batch.c", "judge/mir/lib/", "judge/mir/official.patch", "pins/", "runtime/", "translate/", "vrc/config/"]
+}

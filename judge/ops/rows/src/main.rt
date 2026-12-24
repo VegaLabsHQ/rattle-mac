@@ -1,0 +1,129 @@
+//! The table of all operators on scalars, as programs in MIR.
+//!
+//! `rows list` prints the name of each row, one in a line. The number of a row is that of its line, from 0 on.
+//!
+//! `rows fingerprint` prints a hash of all names and operands. Answers with another one are to other questions.
+//!
+//! `rows make FILE PARTS ROWS` makes a program of these parts of these rows. It writes three files: `FILE.program`,
+//! which is what the official `executable` gives, `FILE.expected`, which has the records that the official interpreter
+//! gives, and `FILE.plan`, which tells the program in C what to do.
+//!
+//! `rows trace FILE PART ROW CHUNK` and `rows trace FILE PART ROW CHUNK GROUP` do the same for one chunk of one part
+//! of one row, but the program prints more: hashes on the way, and the results of each case of one group.
+//! `program::Printing` has the details.
+//!
+//! `rows case PART ROW CHUNK CASE` prints the operands of a case, and the words of the results that the interpreter
+//! gives.
+//!
+//! `rows interpret FILE PART ROW` writes to `FILE.interpreted` what the interpreter gives for each case of a part that has
+//! one chunk, as the program of `rows trace` prints a group.
+//!
+//! PARTS are the names of parts and ROWS are numbers, each with commas between them.
+
+#![dialect(Rust)]
+
+mod code;
+mod operands;
+mod program;
+mod table;
+
+use layout::Layouts;
+use mir::Function;
+use program::{Made, PARTS, Part, Printing};
+use test_programs::{Backend, executable};
+use x64_backend::{Compiled, Signatures};
+
+const USAGE: &str = "usage: rows list | rows fingerprint | rows make FILE PARTS ROWS
+       rows trace FILE PART ROW CHUNK [GROUP] | rows case PART ROW CHUNK CASE | rows interpret FILE PART ROW";
+
+/// Leaves every function to the official one-pass backend.
+struct OnePass;
+
+impl Backend for OnePass {
+    fn compile<'a>(
+        &mut self,
+        _: base::ItemId,
+        _: &'a Function<'a>,
+        _: &'a Layouts<'a>,
+        _: &'a Signatures<'a>,
+    ) -> Option<Compiled> {
+        None
+    }
+}
+
+fn part_named(name: &str) -> Part {
+    *PARTS.iter().find(|it| format!("{it:?}") == name).expect(USAGE)
+}
+
+fn number(word: &str) -> u64 {
+    word.parse::<u64>().expect(USAGE)
+}
+
+fn write(name: &str, kind: &str, bytes: &[u8]) {
+    std::fs::write(&format!("{name}.{kind}"), bytes).expect("the folder is writable");
+}
+
+fn bytes_of(words: impl Iterator<Item = u64>) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for word in words {
+        bytes.extend_from_slice(&word.to_le_bytes());
+    }
+    bytes
+}
+
+fn write_all(name: &str, made: &Made) {
+    let program = executable(&made.program, false, &mut OnePass).expect("the program compiles");
+    write(name, "program", &program);
+    write(
+        name,
+        "expected",
+        &bytes_of(made.expected.iter().flat_map(|it| [it.0, it.1])),
+    );
+    write(name, "plan", &bytes_of(made.plan.iter().copied()));
+}
+
+fn main() {
+    let words: Vec<String> = std::env::args().collect();
+    let words: Vec<&str> = words.iter().map(|it| it.as_str()).collect();
+    let rows = table::rows();
+
+    match words[1..] {
+        ["list"] => {
+            for row in &rows {
+                println!("{}", row.name());
+            }
+        }
+        ["fingerprint"] => println!("{:016x}", program::fingerprint(&rows)),
+        ["make", name, parts, numbers] => {
+            let parts: Vec<Part> = parts.split(',').map(|it| part_named(it)).collect();
+            let numbers: Vec<usize> = numbers.split(',').map(|it| number(it) as usize).collect();
+            write_all(name, &program::make(&rows, &numbers, &parts, Printing::Chunks));
+        }
+        ["trace", name, part, row, chunk, ref group @ ..] => {
+            let printing = match group {
+                [] => Printing::Groups(number(chunk)),
+                [group, ..] => Printing::Cases(number(chunk), number(group)),
+            };
+            write_all(
+                name,
+                &program::make(&rows, &[number(row) as usize], &[part_named(part)], printing),
+            );
+        }
+        ["case", part, row, chunk, case] => {
+            println!(
+                "{}",
+                program::describe_case(
+                    &rows[number(row) as usize],
+                    part_named(part),
+                    number(chunk),
+                    number(case)
+                )
+            );
+        }
+        ["interpret", name, part, row] => {
+            let all = program::interpret_all(&rows[number(row) as usize], part_named(part));
+            write(name, "interpreted", &bytes_of(all.iter().flat_map(|it| [it.0, it.1])));
+        }
+        _ => panic!("{USAGE}"),
+    }
+}

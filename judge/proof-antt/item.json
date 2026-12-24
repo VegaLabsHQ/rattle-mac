@@ -1,0 +1,8 @@
+{
+  "id": "proof-antt",
+  "command": ["node", "judge/proof/run.ts", "antt"],
+  "tiers": { "adoption": [] },
+  "seconds": 14400,
+  "gigabytes": 5,
+  "inputs": ["chain/fetch.ts", "judge/proof/", "patches/antt-macos.patch", "pins/apple.ts", "pins/pins.ts"]
+}

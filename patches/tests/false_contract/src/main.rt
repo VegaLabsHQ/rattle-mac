@@ -1,0 +1,16 @@
+//! Claims more than its axiom gives, since the number may be 9.
+
+#![total]
+
+unsafe extern "C" {
+    #[total]
+    safe fn arc4random_uniform(bound: u32) -> u32
+        requires { 0 < bound }
+        ensures { result < bound };
+}
+
+fn main() -> u8
+    ensures { result ≡ 42 }
+{
+    if arc4random_uniform(10) < 9 { 42 } else { 1 }
+}

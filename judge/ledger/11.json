@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/config/tables.rt",
+  "rootCause": "The translator makes a copy of a generic function for each list of arguments, and these programs make thousands of types in a recursion that the official compiler does with tables at run time, so the translation needs too many copies or too much memory",
+  "class": "types-at-run-time",
+  "component": "translate/src/collect.rs",
+  "foundBy": "suite",
+  "fix": null,
+  "test": null,
+  "severity": 2,
+  "state": "open"
+}

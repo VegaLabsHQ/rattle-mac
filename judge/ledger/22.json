@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "translate/tests/support/cases.rs",
+  "rootCause": "The code that opens a table is written for every table of its trait, also for a dyn of the same trait with other type arguments, whose method takes a value of another type, so the whole program was refused for a call that no such table gets to. The same was so of a generic function that this code gives the witness of such a table to",
+  "class": "impossible-branch",
+  "component": "translate/src/body.rs",
+  "foundBy": "source",
+  "fix": null,
+  "test": "translate/tests/support/cases.rs::one_trait_with_other_arguments",
+  "severity": 2,
+  "state": "closed"
+}

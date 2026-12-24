@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "vrc/tests/process.rs",
+  "rootCause": "macOS can't mark a pipe as it makes one, so a program that another thread starts at that moment inherits the pipe, so whoever reads the pipe waits until that program ends too",
+  "class": "inherited-pipe",
+  "component": "vrc/src/compile.rs",
+  "foundBy": "ops",
+  "fix": null,
+  "test": "vrc/tests/process.rs::what_a_program_wrote_is_there_when_it_ends_though_others_go_on",
+  "severity": 3,
+  "state": "closed"
+}

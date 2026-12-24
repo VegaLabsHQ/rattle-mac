@@ -1,0 +1,97 @@
+// Copyright 2026 Anthropic PBC
+// SPDX-License-Identifier: Apache-2.0
+// Modified by VegaLabs from `rattle/compiler/cli/rattle/src/interpret.rt` of the official source (ORIGINS.md).
+
+//! Runs the cases of a random program with the official interpreter.
+//!
+//! `source_interpret NAME STEPS SEED OUT CASES MIR...` loads the program whose crate NAME has `main` once. Then it runs that for each
+//! number in CASES, which commas separate, with the number as its standard input. For each case OUT gets what `parts/cases.c` writes: a
+//! line with the case, how it ended and the sizes of its two outputs, and then these. How it ended is the exit status that a shell
+//! would give, or a word for what no compiled program can do. The reason is then at the end of the second output.
+//!
+//! The command `rattle interpret` does the same for one run, but it gives the program an empty input.
+
+#![dialect(Rust)]
+
+use base::ItemId;
+use codegen::Unit;
+use file_header::Header;
+use interpreter::{Options, Outcome, Program, Run};
+use limits::CompilationConfig;
+use mir_library::Foreign;
+use std::sync::Arc;
+
+const USAGE: &str = "usage: source_interpret NAME STEPS SEED OUT CASE,... MIR...";
+
+/// The status that a shell gives a process that dies of SIGILL, and of SIGTRAP.
+const PANICKED: &str = "132";
+const OVERFLOWED: &str = "133";
+
+/// Reads a file that the step `mir` wrote. Any compiler may have written it whose MIR has the form that this program knows, since a
+/// file that has another is refused by its checksum or its contents.
+fn read(path: &str) -> Unit {
+    let file = std::fs::read(path).expect("the file can be read");
+    let (header, rest) = Header::split(&file).expect("the file has a header");
+    assert!(header.kind == b"mir", "{path} has no MIR");
+    let (_, rest) = file_header::split_versions(rest).expect("the file has versions");
+    let (limits, rest) = codegen::split_limits(rest).expect("the file has limits");
+    assert!(limits.is_same(CompilationConfig::default()), "{path} was made with other limits");
+    let start = file.len() - rest.len();
+    let read = encoding::from_shared_bytes::<(Unit, Foreign)>(&Arc::new(file), start);
+    let (unit, _) = read.ok().expect("the file is whole");
+    unit
+}
+
+fn load(paths: &[String]) -> Program {
+    let mut program = Program::new(CompilationConfig::default());
+    for path in paths {
+        let unit = read(path);
+        for function in unit.functions() {
+            program.add_function(function.id(), function.name().as_str(), function.item().clone());
+        }
+        for declaration in unit.declarations() {
+            program.add_declaration(declaration.id(), declaration.item().clone());
+        }
+    }
+    program
+}
+
+/// How a run ended, in a word.
+fn ending(run: &Run) -> String {
+    match run.outcome() {
+        Outcome::Returned(status) => status.to_string(),
+        Outcome::Exited(status) => status.to_string(),
+        Outcome::Aborted(mir::AbortKind::UserAbort) => String::from(PANICKED),
+        Outcome::Aborted(_) => String::from(OVERFLOWED),
+        Outcome::Faulted(_) => String::from("undefined"),
+        Outcome::Deadlocked => String::from("deadlocked"),
+        Outcome::OutOfSteps => String::from("time"),
+        _ => String::from("unsupported"),
+    }
+}
+
+fn main() {
+    let words: Vec<String> = std::env::args().collect();
+    assert!(words.len() > 6, "{USAGE}");
+    let main = ItemId::root(words[1].as_str()).child("main");
+    let mut options = Options::new();
+    options.has_inputs = true;
+    options.system_calls = runtime::system_call_names();
+    options.limits.max_interpreted_steps = words[2].parse::<u64>().expect(USAGE);
+    options.seed = words[3].parse::<u64>().expect(USAGE);
+    let program = load(&words[6..]);
+    let mut results: Vec<u8> = Vec::new();
+    for case in words[5].split(',') {
+        options.stdin = format!("{case}\n").into_bytes();
+        let run = program.run(main, &[], &options);
+        let ended = ending(&run);
+        let mut errors = run.stderr().to_vec();
+        if ended.parse::<u8>().is_err() {
+            errors.extend_from_slice(format!("{run}\n").as_bytes());
+        }
+        results.extend_from_slice(format!("{case} {ended} {} {}\n", run.stdout().len(), errors.len()).as_bytes());
+        results.extend_from_slice(run.stdout());
+        results.extend_from_slice(&errors);
+    }
+    std::fs::write(&words[4], &results).expect("the folder is writable");
+}

@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/compiler/backend/abi/tables/tests/nested_openings/src/main.rt",
+  "rootCause": "A scope that opens a dyn is written once for each type, and so are the scopes inside, so 200 of them inside one another took all memory, and the error named no function",
+  "class": "endless-copies",
+  "component": "translate/src/body.rs",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "translate/tests/refused.rs::a_function_with_scopes_inside_scopes",
+  "severity": 2,
+  "state": "closed"
+}

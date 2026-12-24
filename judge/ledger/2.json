@@ -1,0 +1,12 @@
+{
+  "seed": "28",
+  "program": null,
+  "rootCause": "black_box was translated as its argument, so LLVM saw that nothing uses the storage of a function that calls itself and left it out, so a program that has to run out of stack never ended",
+  "class": "optimizer-barrier",
+  "component": "translate/src/body.rs",
+  "foundBy": "mir",
+  "fix": null,
+  "test": "translate/tests/emitted.rs::hidden_values_are_not_known",
+  "severity": 2,
+  "state": "closed"
+}

@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/runner/endings/src/main.rt",
+  "rootCause": "The modules let LLVM drop the frame of a function whose last act is a call, so at -O1 an endless recursion became a loop, so a program that the official compiler ends with SIGTRAP never ended",
+  "class": "dropped-frame",
+  "component": "translate/src/emit.rs",
+  "foundBy": "vrc",
+  "fix": null,
+  "test": "vrc/tests/build.rs::a_function_that_calls_itself_without_end_runs_out_of_stack",
+  "severity": 2,
+  "state": "closed"
+}

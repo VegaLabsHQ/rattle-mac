@@ -1,0 +1,8 @@
+{
+  "id": "byte-test",
+  "command": ["node", "chain/reproduce.ts"],
+  "tiers": {"change": ["--jobs", "15"], "adoption": ["--jobs", "15"]},
+  "seconds": 900,
+  "heavy": false,
+  "inputs": ["translate/", "runtime/", "chain/", "antt-link/", "patches/", "pins/", "vrc/config/"]
+}

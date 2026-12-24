@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/tests/config/in_thread.rt",
+  "rootCause": "macOS refuses a stack limit of a shell above 65,520 KiB, and these tests ask for more or for none, so their shell ends before the program starts",
+  "class": "stack-limit",
+  "component": "judge/suite/exceptions.json",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "judge/suite/twins/BUILD.bazel::deeper_has_the_most",
+  "severity": 3,
+  "state": "closed"
+}

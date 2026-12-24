@@ -1,464 +1,816 @@
+// Modified by VegaLabs from the port of roscopeco/rattle to macOS (Apache-2.0). ORIGINS.md has the original.
+
 //! From MIR to LLVM's textual IR. Each generic function is copied for each list of arguments.
 //!
 //! A local is a value in MIR, with no address. Here it is an `alloca`, which LLVM turns into registers
 //! where it can. A scalar or a vector is read into an SSA value, and anything else is copied as bytes.
 //! The meaning of each statement is in `logic/semantics/denotation/src`.
+//!
+//! What can't be translated refuses the whole program, with the name of each item that has it.
+//!
+//! Each thread has a [`Unit`] of its own. What an item becomes depends on the item alone, but for functions
+//! that look for a table among all of a trait's.
 
-use crate::arith::{T, U32, U64, constant, ll};
-use crate::mir::*;
-use crate::types::*;
-use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use crate::arith::{T, U8};
+use crate::body::Fun;
+use crate::collect::{Found, Item, Reads, Start, Work};
+use crate::debug::{Origin, own_mark};
+use crate::facts::Fact;
+use crate::file::Defined;
+use crate::image::Image;
+use crate::mir::{Constant, Constants, ItemId, Ty};
+use crate::modules::{Leads, Placing, Record};
+use crate::names::MAIN;
+use crate::tables::Tables;
+use crate::target::Target;
+use crate::types::{C, Env, Interner, Known, Lack, Node, Parts, Program, Shared, Types, refused};
+use std::cell::RefCell;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write;
-use std::rc::Rc;
+use std::ops::Range;
 
 /// How a type's values are held.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Kind { Empty, Value(T), Bytes }
+pub(crate) enum Kind {
+    Empty,
+    Value(T),
+    Bytes,
+}
 
+/// A scalar that holds a part of a type's values.
 #[derive(Clone, Debug)]
-pub enum V { Empty, Value(String), Bytes(String) }
+pub(crate) struct Leaf {
+    /// Its offset
+    pub(crate) at: u64,
+    pub(crate) ty: String,
+    /// What it has in each valid value of the type
+    pub(crate) fact: Fact,
+}
 
-#[derive(Clone, Debug)]
-pub struct Val { pub c: C, pub v: V }
+/// The scalars that hold all of a type's values, by their offsets.
+pub(crate) type Leaves = Shared<Vec<Leaf>>;
 
 /// How a type's values are passed and returned.
 #[derive(Clone, Debug)]
-pub enum Pass {
+pub(crate) enum Pass {
     Empty,
-    /// Its scalars, by their offsets.
-    Leaves(Rc<Vec<(u64, String)>>),
+    Leaves(Leaves),
     /// One or two words.
     Words(u64),
     Pointer,
 }
 
-pub type Instance = (ItemId, Vec<C>);
+impl Pass {
+    /// The type of a function's result that is returned this way.
+    pub(crate) fn result_type(&self) -> String {
+        match self {
+            Pass::Empty | Pass::Pointer => "void".into(),
+            Pass::Words(count) => words_type(*count),
+            Pass::Leaves(leaves) => match &leaves[..] {
+                [only] => only.ty.clone(),
+                all => {
+                    let types: Vec<&str> = all.iter().map(|leaf| leaf.ty.as_str()).collect();
+                    format!("{{ {} }}", types.join(", "))
+                }
+            },
+        }
+    }
 
-/// One module, which has the whole program.
-pub struct Unit<'a> {
-    pub types: Types<'a>,
-    instances: RefCell<HashMap<Instance, Rc<str>>>,
-    pending: RefCell<Vec<Instance>>,
-    /// The sizes and alignments that tables point to.
-    layouts: RefCell<BTreeSet<String>>,
-    intrinsics: RefCell<BTreeSet<String>>,
-    tables: RefCell<HashMap<C, usize>>,
-    table_list: RefCell<Vec<C>>,
-    /// The methods and parts that are read from a table at run time.
-    used_methods: RefCell<BTreeSet<(ItemId, u32)>>,
-    used_parts: RefCell<BTreeSet<u32>>,
-    statics: RefCell<HashSet<ItemId>>,
-    static_list: RefCell<Vec<ItemId>>,
-    locals: RefCell<BTreeSet<ItemId>>,
-    leaves: RefCell<HashMap<C, Option<Rc<Vec<(u64, String)>>>>>,
-    pub problems: RefCell<BTreeMap<String, usize>>,
-    supported_calls: HashSet<&'static str>,
-    /// How another module would declare each symbol.
-    declared: RefCell<HashMap<String, String>>,
-    /// The functions that look for a table among all of a trait's, each with how many tables there were when it
-    /// was compiled. A new table has it compiled again.
-    openers: RefCell<BTreeMap<Instance, (usize, String)>>,
-    /// `internal` for a program in one module, and otherwise `hidden`.
-    linkage: &'static str,
+    /// The same, after the attributes of the result.
+    pub(crate) fn told_result_type(&self) -> String {
+        let ty = self.result_type();
+        let attributes = match self {
+            Pass::Leaves(leaves) => match &leaves[..] {
+                [only] => only.fact.of_passed(&only.ty),
+                // What is said of several is only that all are initialized.
+                all if all.iter().all(|leaf| leaf.fact != Fact::Nothing) => {
+                    Fact::Defined.of_passed(&ty)
+                }
+                _ => String::new(),
+            },
+            _ => String::new(),
+        };
+        if attributes.is_empty() {
+            ty
+        } else {
+            format!("{attributes} {ty}")
+        }
+    }
 }
 
-pub const RUNTIME: &str = include_str!("runtime.c");
+/// The type of one or two words.
+pub(crate) fn words_type(count: u64) -> String {
+    if count == 1 {
+        "i64".into()
+    } else {
+        format!("[{count} x i64]")
+    }
+}
 
-/// The static that points to the program's arguments and environment.
+/// The size of a leaf, or 0 for a vector.
+pub(crate) fn leaf_size(ty: &str) -> u64 {
+    match ty {
+        "ptr" | "double" => 8,
+        "float" => 4,
+        _ => {
+            ty.strip_prefix('i')
+                .and_then(|bits| bits.parse::<u64>().ok())
+                .unwrap_or(0)
+                / 8
+        }
+    }
+}
+
+/// A function and all its generic arguments.
+pub(crate) type Instance = (ItemId, Vec<C>);
+
+/// A function's code.
+pub(crate) struct Definition {
+    pub(crate) result: String,
+    /// The type of each parameter, with its attributes, and its name.
+    pub(crate) parameters: Vec<(String, String)>,
+    pub(crate) body: String,
+    /// Where the body has code that is only for one of several tables.
+    pub(crate) arms: Vec<Range<usize>>,
+    /// Why the program is refused, unless only such code leads to this function.
+    pub(crate) doubts: Vec<String>,
+    /// It depends on which tables the program has.
+    pub(crate) is_opener: bool,
+    /// No call of it comes back.
+    pub(crate) never_returns: bool,
+    pub(crate) origin: Option<Origin>,
+}
+
+/// What one thread translates with.
+pub(crate) struct Unit<'a> {
+    pub(crate) types: Types<'a>,
+    pub(crate) target: &'static Target,
+    pub(crate) tables: Reads<'a>,
+    /// What all threads have found so far.
+    pub(crate) found: &'a Found,
+    /// What this thread has found, and hasn't given to the others or translated yet.
+    pub(crate) pending: RefCell<Vec<Work>>,
+    /// What this thread has claimed besides functions, or seen that another has.
+    pub(crate) claimed: RefCell<HashSet<Item>>,
+    /// The symbols of the functions that this thread has come across.
+    functions: RefCell<HashMap<Instance, Shared<str>>>,
+    /// What the functions with these symbols take and give, unless a type of theirs has no layout.
+    signatures: RefCell<HashMap<Shared<str>, Shared<Signature>>>,
+    leaves: RefCell<HashMap<C, Option<Leaves>>>,
+    /// How to declare what the item that is being translated uses of the runtime, of C and of LLVM.
+    pub(crate) declared: RefCell<BTreeMap<String, String>>,
+}
+
+/// The types of a function's parameters and of its result.
+pub(crate) struct Signature {
+    pub(crate) parameters: Vec<C>,
+    pub(crate) result: C,
+}
+
+/// The static that points to the program's arguments and environment. The runtime has it.
 const INPUT_BOUNDS: ItemId = ItemId(2001);
 
-fn quoted(name: &str) -> String {
-    let mut out = String::from("@\"");
-    for c in name.chars().take(400) { if c == '"' || c == '\\' || !c.is_ascii() { out.push('_') } else { out.push(c) } }
-    out.push('"');
-    out
+/// How the paths of the functions start that each program has to define for `library/global`.
+const ALLOCATOR: &str = "global::extern-";
+
+/// The largest function that is inlined because it is marked `inline(always)`, in instructions. The official compiler's
+/// limit is as many statements, `INSISTENT_SIZE` in `compiler/backend/passes/quick-specialize/src/policy.rt`. LLVM looks at what
+/// a function has become once others were inlined into it.
+pub const INSISTENT_SIZE: u32 = 256;
+
+/// The same as LLVM counts, which is 5 for an instruction.
+const INSISTENT_COST: u32 = INSISTENT_SIZE * 5;
+
+/// From this size on, a constant that is all zeros is a variable for LLVM. It would put a constant into the file, where
+/// zeros take as much room as anything else, so that a program with a few billions of them had a file of that size. For
+/// zeros of a variable the file has only their number. In exchange nothing stops a wrong write to them, so smaller ones
+/// stay constants.
+const LARGE_ZEROS: u64 = 1 << 20;
+
+/// What `malloc` aligns to, and so the most that every thread's copy of a thread local is aligned to. The
+/// loader ignores what the variable itself asks for.
+const THREAD_LOCAL_ALIGN: u64 = 16;
+
+/// Whether an item with this path is of a closure. `compiler/elaborate/src/walk/functions.rt:542` names those, and no name in a
+/// source has a hyphen.
+fn is_closure(path: &str) -> bool {
+    path.split("::").any(|part| part.starts_with("closure-"))
 }
 
-/// The name of the Rust function behind an import, by the import's path. It is what `rattle shims` gives,
-/// without the hash of the function's definition.
-fn shim(path: &str) -> String {
-    let mut out = String::from("rattle_shim_");
-    for b in path.bytes() { if b.is_ascii_alphanumeric() { out.push(b as char) } else { write!(out, "_{b:02x}").unwrap() } }
-    out
-}
-
-/// Every global that some text names.
-fn symbols_in(text: &str) -> HashSet<&str> {
-    let (bytes, mut found, mut at) = (text.as_bytes(), HashSet::new(), 0);
-    while let Some(next) = text[at..].find('@') {
-        let start = at + next;
-        let mut end = start + 1;
-        if bytes.get(end) == Some(&b'"') {
-            end += 1;
-            while end < bytes.len() && bytes[end] != b'"' { end += 1; }
-            end = (end + 1).min(bytes.len());
-        } else {
-            while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || b"._$".contains(&bytes[end])) { end += 1; }
-        }
-        found.insert(&text[start..end]);
-        at = end;
+/// The address this many bytes into a global.
+pub(crate) fn offset(symbol: &str, by: u64) -> String {
+    if by == 0 {
+        symbol.into()
+    } else {
+        format!("getelementptr (i8, ptr {symbol}, i64 {by})")
     }
-    found
-}
-fn defined_in(text: &str) -> Vec<String> {
-    let mut all = Vec::new();
-    for line in text.lines() {
-        let is_definition = line.starts_with("define ") || line.starts_with('@');
-        if !is_definition { continue; }
-        let rest = &line[line.find('@').unwrap()..];
-        let end = if rest[1..].starts_with('"') { 2 + rest[2..].find('"').unwrap() + 1 } else { rest.find(['(', ' ']).unwrap() };
-        all.push(rest[..end].to_string());
-    }
-    all
-}
-
-/// Bytes with pointers among them, as an initial value.
-struct Image { bytes: Vec<u8>, pointers: BTreeMap<u64, String> }
-
-impl Image {
-    fn put(&mut self, at: u64, size: u64, bits: u128) {
-        self.bytes[at as usize..(at + size) as usize].copy_from_slice(&bits.to_le_bytes()[..size as usize]);
-    }
-    /// Its type and its value, which is packed.
-    fn print(&self) -> String {
-        let (mut types, mut values) = (Vec::new(), Vec::new());
-        let mut at = 0;
-        for (next, symbol) in self.pointers.iter().map(|(p, s)| (*p as usize, Some(s))).chain([(self.bytes.len(), None)]) {
-            if next > at {
-                let bytes = &self.bytes[at..next];
-                types.push(format!("[{} x i8]", bytes.len()));
-                values.push(if bytes.iter().all(|b| *b == 0) { "zeroinitializer".into() } else {
-                    let mut s = String::from("c\"");
-                    for b in bytes {
-                        if (32..127).contains(b) && *b != b'"' && *b != b'\\' { s.push(*b as char) } else { write!(s, "\\{b:02X}").unwrap() }
-                    }
-                    s + "\""
-                });
-            }
-            if let Some(symbol) = symbol { types.push("ptr".into()); values.push(symbol.clone()); at = next + 8; }
-        }
-        let both: Vec<String> = types.iter().zip(&values).map(|(t, v)| format!("{t} {v}")).collect();
-        format!("<{{ {} }}> <{{ {} }}>", types.join(", "), both.join(", "))
-    }
-}
-
-fn offset(symbol: &str, by: u64) -> String {
-    if by == 0 { symbol.into() } else { format!("getelementptr (i8, ptr {symbol}, i64 {by})") }
 }
 
 impl<'a> Unit<'a> {
-    pub fn new(program: &'a Program<'a>, is_split: bool) -> Self {
+    pub(crate) fn new(
+        program: &'a Program<'a>,
+        interner: &'a Interner,
+        found: &'a Found,
+        target: &'static Target,
+    ) -> Self {
         Unit {
-            declared: RefCell::default(), openers: RefCell::default(), linkage: if is_split { "hidden" } else { "internal" },
-            types: Types::new(program), instances: RefCell::default(), pending: RefCell::default(), layouts: RefCell::default(),
-            intrinsics: RefCell::default(), tables: RefCell::default(), table_list: RefCell::default(), used_methods: RefCell::default(),
-            used_parts: RefCell::default(), statics: RefCell::default(), static_list: RefCell::default(), locals: RefCell::default(),
-            leaves: RefCell::default(), problems: RefCell::default(),
-            supported_calls: RUNTIME.split("CALL(").skip(1).filter_map(|s| s.split([',', ')']).next()).collect(),
+            types: Types::new(program, interner),
+            target,
+            tables: Reads::new(found, Tables::default()),
+            found,
+            pending: RefCell::default(),
+            claimed: RefCell::default(),
+            functions: RefCell::default(),
+            signatures: RefCell::default(),
+            leaves: RefCell::default(),
+            declared: RefCell::default(),
         }
     }
 
-    pub fn problem(&self, what: String) { *self.problems.borrow_mut().entry(what).or_default() += 1; }
+    /// Refuses the program for what this item has.
+    pub(crate) fn refuse(&self, item: &str, why: &str) {
+        self.found.refuse(item, why);
+    }
 
-    /// The whole program, from this function on, in modules of about this many bytes. The first has the data.
-    pub fn compile(&self, main: ItemId, most: usize) -> Vec<String> {
-        let mut data = String::new();
-        let main = self.function(main, Vec::new());
-        let mut functions = vec![format!("define i8 @rattle_main() nounwind {{\n  %r = call i8 {main}()\n  ret i8 %r\n}}\n\n")];
-        let mut statics_done = 0;
-        loop {
-            let next = self.pending.borrow_mut().pop();
-            if let Some((id, args)) = next {
-                if functions.last().unwrap().len() > most { functions.push(String::new()); }
-                self.define(functions.last_mut().unwrap(), id, args);
-                continue;
-            }
-            let next = self.static_list.borrow().get(statics_done).copied();
-            if let Some(id) = next { self.define_static(&mut data, id); statics_done += 1; continue; }
-            self.fill_tables();
-            let count = self.table_list.borrow().len();
-            let old = self.openers.borrow().iter().find(|(_, o)| o.0 != count).map(|(i, _)| i.clone());
-            if let Some((id, args)) = old { self.define(&mut String::new(), id, args); continue; }
-            if self.pending.borrow().is_empty() && self.static_list.borrow().len() == statics_done { break; }
-        }
-        for (_, text) in self.openers.borrow().values() { functions.last_mut().unwrap().push_str(text); }
-        self.define_tables(&mut data);
-        for id in self.locals.borrow().iter() { self.define_thread_local(&mut data, *id); }
-        for line in self.layouts.borrow().iter() { writeln!(data, "{line}").unwrap(); }
+    /// Says how a module that doesn't define this symbol declares it.
+    pub(crate) fn declare(&self, symbol: impl Into<String>, line: String) {
+        self.declared.borrow_mut().insert(symbol.into(), line);
+    }
 
-        let mut declared = self.declared.borrow_mut();
-        for line in self.intrinsics.borrow().iter() {
-            let at = line.find('@').unwrap();
-            declared.insert(line[at..at + line[at..].find('(').unwrap()].into(), line.clone());
+    /// Declares the function of the runtime that ends the program.
+    pub(crate) fn declare_abort(&self) {
+        let line = "declare void @rattle_abort(i32) cold noreturn nounwind nomerge";
+        self.declare("@rattle_abort", line.into());
+    }
+
+    /// The function that the runtime calls. It is in the same module as the program's own.
+    pub(crate) fn entry(&self, main: ItemId) -> Known<Record> {
+        let found = self.types.program.functions.get(&main);
+        let function = found
+            .and_then(|it| it.function.as_ref())
+            .expect("a program without a `main` is refused before this");
+        let env = self.types.env(&function.generics, &[])?;
+        let result = self
+            .pass(self.types.resolve(&env, function.result)?)?
+            .result_type();
+        if !function.parameters.is_empty() || result != "i8" {
+            return refused(
+                "the function that a program starts with takes nothing and returns a u8",
+            );
         }
-        declared.insert("@rattle_abort".into(), "declare void @rattle_abort(i32) cold noreturn nounwind".into());
-        let mut modules = functions;
-        if self.linkage == "internal" { modules[0].push_str(&data); } else { modules.insert(0, data); }
-        for text in &mut modules {
-            let mut wanted = BTreeSet::new();
-            for symbol in symbols_in(text) { if let Some(line) = declared.get(symbol) { wanted.insert((symbol.to_string(), line.clone())); } }
-            for symbol in defined_in(text) { wanted.retain(|w| w.0 != symbol); }
-            let mut head = String::from("target triple = \"arm64-apple-macosx14.4.0\"\n\n");
-            for (_, line) in wanted { head += &line; head.push('\n'); }
-            text.insert_str(0, &(head + "\n"));
+        let symbol = self.function(main, Vec::new())?;
+        let attributes = self.function_attributes();
+        // This is from no source. If LLVM put the program's own into it, it would drop where that is from.
+        let text = format!(
+            "define i8 {MAIN}() {attributes} {{\n  %r = call i8 {symbol}() noinline\n  ret i8 %r\n}}\n\n"
+        );
+        let declaration = format!("declare i8 {MAIN}() nounwind");
+        Ok(self.record(MAIN.into(), self.beside_start(), declaration, text))
+    }
+
+    /// The attributes of every function that has code.
+    pub(crate) fn function_attributes(&self) -> String {
+        let mut attributes = self.target.function_attributes();
+        if let Some(sanitizer) = self.types.program.sanitizer {
+            attributes = format!("sanitize_{} {attributes}", sanitizer.name());
         }
-        modules
+        if self.types.program.keeps_frames {
+            attributes += " \"disable-tail-calls\"=\"true\"";
+        }
+        attributes
+    }
+
+    /// The place of what has no crate, which is where the program starts.
+    pub(crate) fn beside_start(&self) -> Placing {
+        match self.found.start {
+            Start::Main(main) => self.place(main, self.function_hash(main, &[])),
+            Start::Library(home) => Placing::Once { home, hash: 0 },
+        }
+    }
+
+    /// The place of an item with this hash, of the crate that this other or the same item is of.
+    pub(crate) fn place(&self, of: ItemId, hash: u64) -> Placing {
+        let home = self.types.program.homes[&of];
+        Placing::Once { home, hash }
+    }
+
+    /// What was just translated.
+    pub(crate) fn record(
+        &self,
+        symbol: String,
+        placing: Placing,
+        declaration: String,
+        text: String,
+    ) -> Record {
+        Record::new(symbol, placing, declaration, text, &self.declared.take())
+    }
+
+    /// A reason for the user, where it doesn't matter that the program is only refused when it runs.
+    pub(crate) fn reason(&self, lack: Lack) -> String {
+        match lack {
+            Lack::TypeOverflow => "a type is too large or nests too deeply".into(),
+            Lack::Misfit(why) | Lack::OtherType(why) | Lack::Refused(why) => why,
+        }
     }
 
     // ---- How types are held and passed
 
-    pub fn kind(&self, c: C) -> Option<Kind> {
-        if self.types.layout(c)?.size == 0 { return Some(Kind::Empty); }
-        Some(match *self.types.node(c) {
+    /// How a type's values are held.
+    pub(crate) fn kind(&self, c: C) -> Known<Kind> {
+        if self.types.layout(c)?.size == 0 {
+            return Ok(Kind::Empty);
+        }
+        Ok(match *self.types.node(c) {
             Node::Scalar(s) => Kind::Value(T::one(s)),
-            Node::Simd(lane, n) => { let Node::Scalar(s) = *self.types.node(lane) else { return None }; Kind::Value(T { s, n: Some(n) }) }
+            Node::Simd(lane, n) => match *self.types.node(lane) {
+                Node::Scalar(s) => Kind::Value(T { s, n: Some(n) }),
+                _ => return refused("a vector's lanes aren't scalars"),
+            },
             _ => Kind::Bytes,
         })
     }
 
     /// The scalars that hold all of a type's values, or `None` if its variants disagree.
-    fn leaves(&self, c: C) -> Option<Rc<Vec<(u64, String)>>> {
-        if let Some(known) = self.leaves.borrow().get(&c) { return known.clone(); }
-        let found = self.find_leaves(c).map(Rc::new);
+    pub(crate) fn leaves(&self, c: C) -> Known<Option<Leaves>> {
+        if let Some(known) = self.leaves.borrow().get(&c) {
+            return Ok(known.clone());
+        }
+        let found = self.find_leaves(c)?.map(Shared::new);
         self.leaves.borrow_mut().insert(c, found.clone());
-        found
+        Ok(found)
     }
 
-    fn find_leaves(&self, c: C) -> Option<Vec<(u64, String)>> {
+    fn find_leaves(&self, c: C) -> Known<Option<Vec<Leaf>>> {
         const MOST: usize = 4;
         let layout = self.types.layout(c)?;
-        if layout.size == 0 { return Some(Vec::new()); }
-        match self.kind(c)? { Kind::Value(t) => return Some(vec![(0, t.ll())]), _ => {} }
-        let size_of = |ty: &str| match ty { "ptr" | "double" => 8, "float" => 4, t if t.starts_with('i') => t[1..].parse::<u64>().unwrap() / 8, _ => 0 };
-        let mut all: BTreeMap<u64, String> = BTreeMap::new();
-        let mut add = |at: u64, ty: &str| -> Option<()> {
-            match all.get_mut(&at) {
-                None => { all.insert(at, ty.into()); }
-                Some(own) if own == ty => {}
-                Some(own) if size_of(own) == size_of(ty) && size_of(ty) != 0 => *own = format!("i{}", size_of(ty) * 8),
-                Some(_) => return None,
+        match self.kind(c)? {
+            Kind::Empty => return Ok(Some(Vec::new())),
+            Kind::Value(t) => {
+                let (at, ty, fact) = (0, t.ll(), Fact::of(t));
+                return Ok(Some(vec![Leaf { at, ty, fact }]));
             }
-            (all.len() <= MOST).then_some(())
+            Kind::Bytes => {}
+        }
+        let mut all: BTreeMap<u64, String> = BTreeMap::new();
+        let mut add = |at: u64, ty: &str| {
+            let own = all.entry(at).or_insert_with(|| ty.into());
+            let is_same_size = leaf_size(own) == leaf_size(ty) && leaf_size(ty) != 0;
+            let is_alike = own == ty || is_same_size;
+            if own != ty && is_same_size {
+                *own = format!("i{}", leaf_size(ty) * 8);
+            }
+            is_alike && all.len() <= MOST
         };
         match &layout.parts {
             Parts::None => {
-                let Node::Uninit(inner) = *self.types.node(c) else { return None };
+                let Node::Uninit(inner) = *self.types.node(c) else {
+                    return Ok(None);
+                };
                 // Padding counts here, since it may hold something.
-                let leaves = self.leaves(inner)?;
-                let covered: u64 = leaves.iter().map(|l| size_of(&l.1)).sum();
-                return (covered == layout.size).then(|| leaves.to_vec());
+                let covers = |leaves: &Leaves| {
+                    leaves.iter().map(|leaf| leaf_size(&leaf.ty)).sum::<u64>() == layout.size
+                };
+                let unknown = |leaf: &Leaf| Leaf {
+                    fact: Fact::Nothing,
+                    ..leaf.clone()
+                };
+                return Ok(self
+                    .leaves(inner)?
+                    .filter(covers)
+                    .map(|leaves| leaves.iter().map(unknown).collect()));
             }
             Parts::Elements(ty, size, count) => {
-                let inner = self.leaves(*ty)?;
-                if inner.len() as u64 * count > MOST as u64 { return None; }
-                for i in 0..*count { for (at, ty) in inner.iter() { add(i * size + at, ty)?; } }
+                let Some(inner) = self.leaves(*ty)?.filter(|_| *count <= MOST as u64) else {
+                    return Ok(None);
+                };
+                for index in 0..*count {
+                    if !inner
+                        .iter()
+                        .all(|leaf| add(index * size + leaf.at, &leaf.ty))
+                    {
+                        return Ok(None);
+                    }
+                }
             }
             Parts::Variants(variants) => {
-                for fields in variants { for (at, ty) in fields { for (inner, ty) in self.leaves(*ty)?.iter() { add(at + inner, ty)?; } } }
-                if layout.tag.1 > 0 {
+                for (at, ty) in variants.iter().flatten() {
+                    let Some(inner) = self.leaves(*ty)? else {
+                        return Ok(None);
+                    };
+                    if !inner.iter().all(|leaf| add(at + leaf.at, &leaf.ty)) {
+                        return Ok(None);
+                    }
+                }
+                let (at, size) = layout.tag;
+                if size > 0 {
                     // A tag in a pointer's niche leaves it a pointer.
-                    let (at, size) = layout.tag;
-                    match all.get(&at) { Some(own) if size_of(own) == size => {} Some(_) => return None, None => { all.insert(at, format!("i{}", size * 8)); } }
+                    let own = all.entry(at).or_insert_with(|| format!("i{}", size * 8));
+                    if leaf_size(own) != size {
+                        return Ok(None);
+                    }
                 }
             }
         }
-        let leaves: Vec<(u64, String)> = all.into_iter().collect();
-        let disjoint = leaves.windows(2).all(|w| size_of(&w[0].1) != 0 && w[0].0 + size_of(&w[0].1) <= w[1].0);
-        (disjoint && leaves.len() <= MOST).then_some(leaves)
-    }
-
-    pub fn pass(&self, c: C) -> Option<Pass> {
-        let size = self.types.layout(c)?.size;
-        if size == 0 { return Some(Pass::Empty); }
-        if let Some(leaves) = self.leaves(c) { return Some(Pass::Leaves(leaves)); }
-        Some(if size <= 16 { Pass::Words(size.div_ceil(8)) } else { Pass::Pointer })
-    }
-
-    fn result_type(pass: &Pass) -> String {
-        match pass {
-            Pass::Empty | Pass::Pointer => "void".into(),
-            Pass::Words(1) => "i64".into(),
-            Pass::Words(n) => format!("[{n} x i64]"),
-            Pass::Leaves(l) if l.len() == 1 => l[0].1.clone(),
-            Pass::Leaves(l) => format!("{{ {} }}", l.iter().map(|l| l.1.as_str()).collect::<Vec<_>>().join(", ")),
+        let mut leaves = Vec::new();
+        for (at, ty) in all {
+            let fact = self.fact_at(c, at, &ty)?;
+            leaves.push(Leaf { at, ty, fact });
         }
+        let is_before =
+            |w: &[Leaf]| leaf_size(&w[0].ty) != 0 && w[0].at + leaf_size(&w[0].ty) <= w[1].at;
+        let are_apart = leaves.windows(2).all(is_before);
+        Ok((are_apart && leaves.len() <= MOST).then_some(leaves))
     }
 
-    // ---- Symbols
-
-    pub fn function(&self, id: ItemId, args: Vec<C>) -> Rc<str> {
-        let key = (id, args);
-        if let Some(s) = self.instances.borrow().get(&key) { return s.clone(); }
-        let name = self.types.program.names.get(&id).map_or_else(|| format!("{id:?}"), |n| n.to_string());
-        let symbol: Rc<str> = if self.types.program.functions.contains_key(&id) {
-            self.pending.borrow_mut().push(key.clone());
-            quoted(&format!("{name}.{}", self.instances.borrow().len())).into()
-        } else {
-            let name = self.types.program.foreign.get(&id).map_or(name, |n| n.to_string());
-            match name.strip_suffix("::adapter") {
-                Some(path) => format!("@{}", shim(path)).into(),
-                None => { self.problem(format!("no body for {name}")); quoted(&name).into() }
-            }
+    /// What every valid value of a type has in the leaf of this type at this offset.
+    fn fact_at(&self, c: C, at: u64, ty: &str) -> Known<Fact> {
+        let layout = self.types.layout(c)?;
+        let within = |start: u64, field: C| -> Known<Option<Fact>> {
+            let Some(leaves) = self.leaves(field)? else {
+                return Ok(None);
+            };
+            let is_it = |leaf: &&Leaf| {
+                start + leaf.at == at && (leaf.ty == ty || leaf_size(&leaf.ty) == leaf_size(ty))
+            };
+            Ok(leaves.iter().find(is_it).map(|leaf| leaf.fact))
         };
-        self.instances.borrow_mut().insert(key, symbol.clone());
-        symbol
-    }
-
-    fn static_symbol(&self, id: ItemId) -> String {
-        if id == INPUT_BOUNDS {
-            self.declared.borrow_mut().insert("@rattle_input_bounds".into(), "@rattle_input_bounds = external global [48 x i8]".into());
-            return "@rattle_input_bounds".into();
+        let variants = match &layout.parts {
+            Parts::None => return Ok(Fact::Nothing),
+            Parts::Elements(element, size, _) => {
+                return Ok(within(at - at % size, *element)?.unwrap_or(Fact::Nothing));
+            }
+            Parts::Variants(variants) => variants,
+        };
+        if let Some((first, last)) = layout.valid {
+            return Ok(Fact::Numbers(first, last));
         }
-        if self.statics.borrow_mut().insert(id) { self.static_list.borrow_mut().push(id); }
-        quoted(&format!("static.{:016x}", id.0))
-    }
-
-    /// Parts lie below a table's address, the last of them first, and methods from there on.
-    fn table(&self, witness: C) -> String {
-        let count = self.tables.borrow().len();
-        let index = *self.tables.borrow_mut().entry(witness).or_insert(count);
-        if index == count { self.table_list.borrow_mut().push(witness); }
-        let parts = self.types.impl_of(witness).map_or(0, |(i, _)| i.parts.len());
-        offset(&format!("@table.{index}"), parts as u64 * 8)
-    }
-
-    /// Every table of this trait so far.
-    fn tables_of(&self, trait_id: ItemId) -> Vec<C> {
-        self.table_list.borrow().iter().copied().filter(|w| self.types.impl_of(*w).is_some_and(|(i, _)| i.trait_id == trait_id)).collect()
-    }
-
-    /// Makes what the methods and parts that are read from tables need.
-    fn fill_tables(&self) {
-        let mut at = 0;
-        loop {
-            let next = self.table_list.borrow().get(at).copied();
-            let Some(witness) = next else { break };
-            at += 1;
-            self.table_entries(witness);
+        let mut known = None;
+        for (index, fields) in variants.iter().enumerate() {
+            let mut own = Fact::Nothing;
+            let mut has_values = true;
+            for (start, field) in fields {
+                has_values &= self.types.layout(*field)?.inhabited;
+                own = within(*start, *field)?.unwrap_or(own);
+            }
+            if let Some(Some(tag)) = layout.tags.get(index).filter(|_| layout.tag.0 == at) {
+                own = Fact::Numbers(*tag, *tag);
+            }
+            if has_values {
+                known = Some(known.map_or(own, |known: Fact| known.or(own)));
+            }
         }
+        Ok(known.unwrap_or(Fact::Nothing))
     }
 
-    fn table_entries(&self, witness: C) -> Vec<String> {
-        let Some((found, _)) = self.types.impl_of(witness) else { return Vec::new() };
-        let mut entries = Vec::new();
-        for index in (0..found.parts.len() as u32).rev() {
-            let part = self.used_parts.borrow().contains(&index).then(|| self.types.part(witness, index)).flatten();
-            entries.push(match part.map(|p| (p, self.types.node(p))) {
-                None => "null".into(),
-                Some((p, node)) => match &*node {
-                    Node::Witness(..) => self.table(p),
-                    Node::Const(_) => "null".into(),
-                    _ => match self.types.layout(p) {
-                        Some(l) => {
-                            let symbol = format!("@layout.{}.{}", l.size, l.align);
-                            self.layouts.borrow_mut().insert(format!("{symbol} = private constant [2 x i64] [i64 {}, i64 {}]", l.size, l.align));
-                            symbol
-                        }
-                        None => "null".into(),
-                    },
-                },
-            });
+    /// How a type's values are passed and returned.
+    pub(crate) fn pass(&self, c: C) -> Known<Pass> {
+        let size = self.types.layout(c)?.size;
+        if size == 0 {
+            return Ok(Pass::Empty);
         }
-        for index in 0..found.methods.len() as u32 {
-            let is_used = self.used_methods.borrow().contains(&(found.trait_id, index));
-            let method = is_used.then(|| self.types.method(witness, found.trait_id, index, &[])).flatten();
-            entries.push(match method {
-                Some((id, args)) if self.types.program.functions.get(&id).is_none_or(|f| f.function.as_ref().unwrap().generics.parameter_count as usize == args.len()) => self.function(id, args).to_string(),
-                _ => "null".into(),
-            });
-        }
-        entries
+        Ok(match self.leaves(c)? {
+            Some(leaves) => Pass::Leaves(leaves),
+            None if size <= 16 => Pass::Words(size.div_ceil(8)),
+            None => Pass::Pointer,
+        })
     }
 
-    fn define_tables(&self, out: &mut String) {
-        for (index, witness) in self.table_list.borrow().clone().into_iter().enumerate() {
-            let entries = self.table_entries(witness);
-            // An empty table still needs an address of its own.
-            let size = entries.len().max(1);
-            let list = if entries.is_empty() { "ptr null".into() } else { entries.iter().map(|e| format!("ptr {e}")).collect::<Vec<_>>().join(", ") };
-            self.declared.borrow_mut().insert(format!("@table.{index}"), format!("@table.{index} = external hidden constant [{size} x ptr]"));
-            writeln!(out, "@table.{index} = {} constant [{size} x ptr] [{list}], align 8", self.linkage).unwrap();
+    // ---- Functions
+
+    /// The symbol of a function for these generic arguments. The first call for them has it translated.
+    pub(crate) fn function(&self, id: ItemId, args: Vec<C>) -> Known<Shared<str>> {
+        let instance = (id, args);
+        if let Some(symbol) = self.functions.borrow().get(&instance) {
+            return Ok(symbol.clone());
         }
+        let Some(found) = self.types.program.functions.get(&id) else {
+            let name = self.types.program.name(id);
+            let why = if name.starts_with(ALLOCATOR) {
+                ". It is a part of the allocator, and this program has none. A crate that uses `std` gets one if it has a \
+                 `main`, and a library names its own with `#[global_allocator]`"
+            } else {
+                ""
+            };
+            return refused(format!("no body is given for `{name}`{why}"));
+        };
+        let hash = self.function_hash(id, &instance.1);
+        self.claim_first(hash, Item::Function(instance.clone()));
+        let symbol: Shared<str> = self.function_symbol(id, hash).into();
+        if let Ok(signature) = self.signature(found, &instance.1) {
+            self.signatures
+                .borrow_mut()
+                .insert(symbol.clone(), Shared::new(signature));
+        }
+        self.functions.borrow_mut().insert(instance, symbol.clone());
+        Ok(symbol)
+    }
+
+    fn signature(&self, found: &'a Defined, args: &[C]) -> Known<Signature> {
+        let function = found
+            .function
+            .as_ref()
+            .expect("a program's functions have bodies");
+        let env = self.types.env(&function.generics, args)?;
+        let resolve = |ty: &Ty| self.types.resolve(&env, *ty);
+        Ok(Signature {
+            parameters: function
+                .parameters
+                .iter()
+                .map(resolve)
+                .collect::<Known<_>>()?,
+            result: resolve(&function.result)?,
+        })
+    }
+
+    /// What the function with this symbol takes and gives, if that is known.
+    pub(crate) fn signature_of(&self, symbol: &str) -> Option<Shared<Signature>> {
+        self.signatures.borrow().get(symbol).cloned()
+    }
+
+    /// Translates a function. Also gives whether it depends on which tables the program has.
+    pub(crate) fn define(&self, (id, args): &Instance) -> (Record, bool) {
+        let hash = self.function_hash(*id, args);
+        let symbol = self.function_symbol(*id, hash);
+        let found = self.types.program.functions[id];
+        let mut attributes = self.function_attributes();
+        match (found.inline, found.insistent) {
+            // LLVM's own `alwaysinline` has no limit. Functions that call each other then grow into copies of
+            // copies, since each module has them all.
+            (true, true) => {
+                write!(
+                    attributes,
+                    " inlinehint \"function-inline-threshold\"=\"{INSISTENT_COST}\""
+                )
+                .expect("a string takes any text");
+            }
+            (true, false) => attributes += " inlinehint",
+            (false, true) => attributes += " noinline",
+            (false, false) => {}
+        }
+        if found.cold {
+            attributes += " cold";
+        }
+        let definition = Fun::translate(self, found, args);
+        let is_opener = definition.is_opener;
+        // A closure is only known to the function that is given it, which is often another crate's. A development build
+        // inlines nothing across modules. So as in rustc, whatever uses a closure has it beside itself.
+        let is_copied = found.inline || is_closure(&found.name) && !found.insistent;
+        // The linker keeps one of the copies, so that the function still has one address.
+        let (linkage, placing) = if is_copied {
+            ("linkonce_odr hidden ", Placing::WhereUsed)
+        } else {
+            ("hidden ", self.place(*id, hash))
+        };
+        let record = self.record_function(symbol, placing, linkage, &attributes, definition);
+        (record, is_opener)
+    }
+
+    /// What was just translated of a function. Its linkage has a space after it, unless every file may use it.
+    pub(crate) fn record_function(
+        &self,
+        symbol: String,
+        placing: Placing,
+        linkage: &str,
+        attributes: &str,
+        definition: Definition,
+    ) -> Record {
+        let Definition {
+            result,
+            parameters,
+            body,
+            arms,
+            doubts,
+            never_returns,
+            origin,
+            ..
+        } = definition;
+        let leads = Leads::of(&body, &arms, doubts);
+        // Such a call is where a crash report says that the program ended. If LLVM made one of several, nobody could tell
+        // which it was.
+        let own = if never_returns { " nomerge" } else { "" };
+        let seen = if linkage.ends_with("hidden ") {
+            "hidden "
+        } else {
+            ""
+        };
+        let types: Vec<&str> = parameters.iter().map(|it| it.0.as_str()).collect();
+        let types = types.join(", ");
+        let declaration = format!("declare {seen}{result} {symbol}({types}) nounwind{own}");
+        let parameters: Vec<String> = parameters
+            .iter()
+            .map(|it| format!("{} {}", it.0, it.1))
+            .collect();
+        let (parameters, mark) = (parameters.join(", "), own_mark(origin.as_ref()));
+        let text = format!(
+            "define {linkage}{result} {symbol}({parameters}) {attributes}{own}{mark} {{\n{body}}}\n\n"
+        );
+        let mut record = self.record(symbol, placing, declaration, text);
+        record.origin = origin;
+        record.leads = leads;
+        record
     }
 
     // ---- Statics
 
-    fn constants_env(terms: &[Term]) -> Env<'static> {
-        let generics: &'static Generics = Box::leak(Box::new(Generics { parameter_count: 0, terms: terms.to_vec() }));
-        Env::new(generics, &[]).unwrap()
-    }
-
-    fn define_static(&self, out: &mut String, id: ItemId) {
-        let symbol = self.static_symbol(id);
+    /// The address of a static.
+    pub(crate) fn static_pointer(&self, id: ItemId) -> Known<String> {
+        if id == INPUT_BOUNDS {
+            let symbol = "@rattle_input_bounds";
+            self.declare(symbol, format!("{symbol} = external global [48 x i8]"));
+            return Ok(symbol.into());
+        }
         let Some(found) = self.types.program.statics.get(&id) else {
-            self.problem(format!("no static {id:?}"));
-            writeln!(out, "{symbol} = external global i8").unwrap();
-            return;
+            return refused(format!(
+                "no static is declared as {}",
+                self.types.program.name(id)
+            ));
         };
-        let env = Self::constants_env(&found.terms);
-        let layout = self.types.resolve(&env, found.ty).and_then(|c| self.types.layout(c));
-        let Some(layout) = layout else { self.problem(format!("no layout for static {id:?}")); return };
-        let mut image = Image { bytes: vec![0; layout.size as usize], pointers: BTreeMap::new() };
-        if self.fill(&mut image, 0, &env, &found.initial).is_none() { self.problem(format!("a bad constant in {}", self.types.program.names[&id])); }
-        let what = if found.writable { "global" } else { "constant" };
-        self.declared.borrow_mut().insert(symbol.clone(), format!("{symbol} = external hidden {what} [{} x i8], align {}", layout.size, layout.align));
-        writeln!(out, "{symbol} = {} {what} {}, align {}", self.linkage, image.print(), layout.align).unwrap();
+        match self.code_of_static(found)? {
+            Some(code) => Ok(code),
+            None => Ok(self.static_symbol(id)),
+        }
     }
 
-    fn fill(&self, image: &mut Image, at: u64, env: &Env<'static>, constant: &Constant) -> Option<()> {
+    /// The size and alignment of a static or a thread local. A type with no layout has no meaning there, not
+    /// even that of an abort, since nothing runs that could abort.
+    fn variable_extent(&self, env: &Env<'a>, ty: Ty) -> Known<(u64, u64)> {
+        let layout = self
+            .types
+            .resolve(env, ty)
+            .and_then(|c| self.types.layout(c));
+        let layout = layout.map_err(|lack| Lack::Refused(self.reason(lack)))?;
+        if layout.size.max(layout.align) > self.target.max_image {
+            let (size, align) = (layout.size, layout.align);
+            return refused(format!(
+                "a variable can't have {size} bytes that are aligned to {align}"
+            ));
+        }
+        Ok((layout.size, layout.align))
+    }
+
+    pub(crate) fn define_static(&self, id: ItemId) -> Known<Record> {
+        let found = self.types.program.statics[&id];
+        let symbol = self.static_symbol(id);
+        let env = self.types.env_of(&found.terms);
+        let (size, align) = self.variable_extent(&env, found.ty)?;
+        if align > self.target.max_variable_align {
+            return refused(format!(
+                "the linker can't align a variable to {align} bytes"
+            ));
+        }
+        let mut image = Image::new(size);
+        let own = self.types.resolve(&env, found.ty)?;
+        self.fill(&mut image, 0, &env, own, &found.initial)?;
+        let is_large = size >= LARGE_ZEROS && image.is_zero();
+        let what = if found.writable || is_large {
+            "global"
+        } else {
+            "constant"
+        };
+        let declaration = format!("{symbol} = external hidden {what} [{size} x i8], align {align}");
+        let text = format!(
+            "{symbol} = hidden {what} {}, align {align}\n",
+            image.print()
+        );
+        let placing = self.place(id, self.static_hash(id));
+        Ok(self.record(symbol, placing, declaration, text))
+    }
+
+    /// Puts a constant where a value of this type is wanted.
+    fn fill(
+        &self,
+        image: &mut Image,
+        at: u64,
+        env: &Env<'a>,
+        wanted: C,
+        constant: &Constant,
+    ) -> Known<()> {
+        let layout_of = |ty: Ty| {
+            let own = self.types.resolve(env, ty)?;
+            self.types.check_alike(wanted, own)?;
+            self.types.layout(own)
+        };
+        let check_pointer = || {
+            if self.types.is_pointer(wanted) {
+                return Ok(());
+            }
+            let name = self.types.name(wanted);
+            refused(format!("a constant is an address, but `{name}` is wanted"))
+        };
+        let has_count = |given: u64, declared: Option<u64>| match declared {
+            Some(count) if count == given => Ok(()),
+            _ => refused(format!(
+                "a constant has {given} fields, which isn't what its type has"
+            )),
+        };
         match constant {
             Constant::Scalar(ty, bits) => {
-                let size = self.types.layout(self.types.resolve(env, *ty)?)?.size;
-                if size > 0 && size <= 16 { image.put(at, size, *bits); }
+                let size = layout_of(*ty)?.size;
+                self.types.check_constant(wanted, *bits)?;
+                match *self.types.node(wanted) {
+                    // It is uninitialized, and has no bytes to give.
+                    Node::Uninit(_) => Ok(()),
+                    _ => image.put(at, size, *bits),
+                }
             }
             Constant::Aggregate(ty, variant, fields) => {
-                let layout = self.types.layout(self.types.resolve(env, *ty)?)?;
+                let layout = layout_of(*ty)?;
+                let place = |index: usize| {
+                    let (by, ty) = layout.field(*variant, index as u64)?;
+                    Ok((at + by, ty))
+                };
                 match fields {
-                    Constants::Bytes(bytes) => for (i, b) in bytes.iter().enumerate() { image.put(at + layout.field(*variant, i as u64).0, 1, *b as u128); }
-                    Constants::Each(all) => for (i, c) in all.iter().enumerate() { self.fill(image, at + layout.field(*variant, i as u64).0, env, c)?; }
+                    Constants::Bytes(bytes) => {
+                        has_count(bytes.len() as u64, layout.field_count(*variant))?;
+                        for (index, byte) in bytes.iter().enumerate() {
+                            let (at, ty) = place(index)?;
+                            self.types.check_alike(ty, self.types.scalar(U8))?;
+                            image.put(at, 1, u128::from(*byte))?;
+                        }
+                    }
+                    Constants::Each(all) => {
+                        has_count(all.len() as u64, layout.field_count(*variant))?;
+                        for (index, field) in all.iter().enumerate() {
+                            let (at, ty) = place(index)?;
+                            self.fill(image, at, env, ty, field)?;
+                        }
+                    }
                 }
-                if let Some(Some(tag)) = layout.tags.get(*variant as usize) { image.put(at + layout.tag.0, layout.tag.1, *tag as u128); }
+                match layout.tags.get(*variant as usize) {
+                    Some(Some(tag)) => image.put(at + layout.tag.0, layout.tag.1, u128::from(*tag)),
+                    _ => Ok(()),
+                }
             }
             Constant::Function(id, args) => {
-                let args: Option<Vec<C>> = args.iter().map(|a| self.types.lookup(env, *a)).collect();
-                let symbol = self.function(*id, args?);
-                image.pointers.insert(at, symbol.to_string());
+                check_pointer()?;
+                let args = args.iter().map(|index| self.types.lookup(env, *index));
+                let symbol = self.function(*id, args.collect::<Known<_>>()?)?;
+                image.put_pointer(at, symbol.to_string())
             }
-            Constant::Table(index) => { let table = self.table(self.types.lookup(env, *index)?); image.pointers.insert(at, table); }
-            Constant::Static(id, by) => { image.pointers.insert(at, offset(&self.static_symbol(*id), *by)); }
+            Constant::Table(index) => {
+                check_pointer()?;
+                image.put_pointer(at, self.table(self.types.lookup(env, *index)?)?)
+            }
+            Constant::Static(id, by) => {
+                check_pointer()?;
+                image.put_pointer(at, offset(&self.static_pointer(*id)?, *by))
+            }
             Constant::Repeat(ty, count, element) => {
-                let layout = self.types.layout(self.types.resolve(env, *ty)?)?;
-                for i in 0..*count {
-                    let at = at + layout.field(0, i).0;
-                    match element { Constants::Bytes(b) => image.put(at, 1, b[0] as u128), Constants::Each(c) => self.fill(image, at, env, &c[0])? }
+                let layout = layout_of(*ty)?;
+                has_count(*count, layout.field_count(0))?;
+                let Parts::Elements(ty, size, count) = layout.parts else {
+                    return refused("a constant repeats a value in what isn't an array");
+                };
+                if layout.size == 0 {
+                    return Ok(());
                 }
+                // There may be billions of them, so only one is looked at.
+                let mut one = Image::new(size);
+                match element {
+                    Constants::Bytes(bytes) if bytes.len() == 1 => {
+                        self.types.check_alike(ty, self.types.scalar(U8))?;
+                        one.put(0, 1, u128::from(bytes[0]))?;
+                    }
+                    Constants::Each(all) if all.len() == 1 => {
+                        self.fill(&mut one, 0, env, ty, &all[0])?
+                    }
+                    _ => return refused("a constant repeats what isn't one value"),
+                }
+                image.repeat(at, &one, count)
             }
         }
-        Some(())
     }
 
-    fn define_thread_local(&self, out: &mut String, id: ItemId) {
+    /// A thread local's symbol, and what its address in a thread has to be rounded up to.
+    pub(crate) fn thread_local(&self, id: ItemId) -> Known<(String, Option<u64>)> {
+        let Some(found) = self.types.program.locals.get(&id) else {
+            return refused(format!(
+                "no thread local is declared as {}",
+                self.types.program.name(id)
+            ));
+        };
+        let (_, align) = self.variable_extent(&self.types.env_of(&found.terms), found.ty)?;
+        Ok((
+            self.thread_local_symbol(id),
+            (align > THREAD_LOCAL_ALIGN).then_some(align),
+        ))
+    }
+
+    /// The size and alignment of a thread local as macOS knows it. One that has to be rounded up has room for that.
+    pub(crate) fn thread_local_extent(&self, id: ItemId) -> (u64, u64) {
         let found = self.types.program.locals[&id];
-        let env = Self::constants_env(&found.terms);
-        let layout = self.types.resolve(&env, found.ty).and_then(|c| self.types.layout(c)).expect("a thread local has a layout");
-        let symbol = format!("@\"local.{:016x}\"", id.0);
-        let ty = format!("thread_local global [{} x i8]", layout.size.max(1));
-        self.declared.borrow_mut().insert(symbol.clone(), format!("{symbol} = external hidden {ty}, align {}", layout.align));
-        writeln!(out, "{symbol} = {} {ty} zeroinitializer, align {}", self.linkage, layout.align).unwrap();
+        let extent = self.variable_extent(&self.types.env_of(&found.terms), found.ty);
+        let (size, align) = extent.expect("this was known when it was first used");
+        let own = align.min(THREAD_LOCAL_ALIGN);
+        ((size + align - own).max(1), own)
     }
 
-    /// Where a witness's constant is: in a static, or in the witness itself.
-    fn constant_of(&self, witness: C, trait_id: ItemId, index: u32) -> Option<std::result::Result<ItemId, u64>> {
-        let Node::Witness(id, args) = &*self.types.node(witness) else { return None };
-        let found = self.types.program.impls.get(id)?;
-        if found.trait_id != trait_id { return None; }
-        match found.constants.get(index as usize)? {
-            ImplConstant::InStatic(id) => Some(Ok(*id)),
-            ImplConstant::Forwarded(parameter, own, which) => self.constant_of(*args.get(*parameter as usize)?, *own, *which),
-            ImplConstant::ConstParameter(parameter) => self.types.as_const(*args.get(*parameter as usize)?).map(Err),
-        }
+    pub(crate) fn define_thread_local(&self, id: ItemId) -> Record {
+        let (symbol, (size, own)) = (self.thread_local_symbol(id), self.thread_local_extent(id));
+        let ty = format!("thread_local global [{size} x i8]");
+        let declaration = format!("{symbol} = external hidden {ty}, align {own}");
+        let text = format!("{symbol} = hidden {ty} zeroinitializer, align {own}\n");
+        let placing = self.place(id, self.thread_local_hash(id));
+        self.record(symbol, placing, declaration, text)
     }
 }
-
-include!("body.rs");

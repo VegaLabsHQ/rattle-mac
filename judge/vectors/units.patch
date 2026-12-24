@@ -1,0 +1,501 @@
+Has the official tests that build whole programs write the MIR of those in place of executables. `judge/mir/official.patch`
+does that for the tests that build programs of single functions, and both are applied.
+
+- `to_mir` in `specializing` gives the functions and the declarations of all crates, in the format with paths that is in
+  `translate/src/file/program.rs`. The record of how a function crosses to C is only known to be its own by its path.
+- `backend::build` and `specializing::build` still do all that they did. Only the bytes that they give are those of the MIR that
+  they were given, before any optimizer has changed it. So what a test itself says of those bytes means nothing here: it counts
+  something else in them, and two builds of one program are always the same. Only the programs that it writes are judged.
+- MIR doesn't say with what settings the runtime is linked, so `uncalled` of `copies` isn't tried with little space for tables.
+- Tests that link by themselves write the MIR of the same program: `apart`, `fetches`, `corpus`, `reached`, `copies`, `hooks` and
+  `retries`. Each still links first, and fails if it can't.
+- `beside` gives the backend x86-64 code for the function `kernel` and takes that from the MIR. Here the MIR still has it.
+- `runs`, `vectors` and `written` of `codegen/quick` compile some functions from the code of the specializer, and leave those empty in
+  the MIR that `executable` gets. Here it gets the MIR from before that.
+- `vectors` of `codegen/quick` gives a `u8` the constant 256 where its subject 255 fails. The semantics has no such constant, and
+  the translator refuses it. Here it is 255, and so that failure shows too.
+- `vectors` of `codegen/optimizing` calls its driver through a pointer that no optimizer knows. The official optimizer compiles each
+  function by itself, but LLVM copied the driver to each of up to 11,000 calls in `main`, and needed minutes for that.
+- What only looks at x86-64 code is left out where there is none now: `builds::measure` of `corpus` reads that of an executable, and
+  `settled` what the backend has made of each function.
+
+diff --git a/rattle/compiler/backend/build/objects/src/lib.rt b/rattle/compiler/backend/build/objects/src/lib.rt
+index 91db5e0..044709c 100644
+--- a/rattle/compiler/backend/build/objects/src/lib.rt
++++ b/rattle/compiler/backend/build/objects/src/lib.rt
+@@ -27,7 +27,7 @@ mod worker;
+ 
+ use backend::{Config, Generator, Retry};
+ use base::{ItemId, Name};
+-use codegen::{BuildError, Named, Piece};
++use codegen::{BuildError, Named, Piece, Unit};
+ use fallback::Fallback;
+ pub use kept::{Kept, Settings};
+ use limits::CompilationConfig;
+@@ -50,6 +50,24 @@ pub struct Compiled {
+     pub retries: Vec<Retry>,
+ }
+ 
++/// The MIR of a program whose crates are all given. A function with no body here has none in the program either.
++pub fn to_mir(crates: &[&Bodies], main: ItemId) -> Vec<u8> {
++    let mut units = Vec::new();
++    for bodies in crates {
++        let (mut functions, mut declarations) = (Vec::new(), Vec::new());
++        for it in bodies.functions() {
++            if let Some(source) = &it.source {
++                functions.push(Named::new(it.id, it.name.clone(), source.function.clone()));
++            }
++        }
++        for it in bodies.declarations() {
++            declarations.push(Named::new(it.id, it.name.clone(), it.declaration.clone()));
++        }
++        units.push(Unit::new(functions, declarations));
++    }
++    backend::to_mir(&units, main).to_vec()
++}
++
+ /// Compiles the first crate, which may copy bodies from those after it. Every level has one ABI.
+ pub fn compile(
+     crate_name: &str,
+diff --git a/rattle/compiler/backend/build/objects/tests/hooks/BUILD.bazel b/rattle/compiler/backend/build/objects/tests/hooks/BUILD.bazel
+index 7ce1f23..50d2596 100644
+--- a/rattle/compiler/backend/build/objects/tests/hooks/BUILD.bazel
++++ b/rattle/compiler/backend/build/objects/tests/hooks/BUILD.bazel
+@@ -14,6 +14,7 @@ printing_test(
+         "//compiler/backend/build/objects",
+         "//compiler/backend/codegen",
+         "//compiler/backend/object",
++        "//compiler/base",
+         "//compiler/driver",
+         "//compiler/driver/files",
+         "//compiler/engine",
+diff --git a/rattle/compiler/backend/build/objects/tests/hooks/src/main.rt b/rattle/compiler/backend/build/objects/tests/hooks/src/main.rt
+index 30703f6..5091c5d 100644
+--- a/rattle/compiler/backend/build/objects/tests/hooks/src/main.rt
++++ b/rattle/compiler/backend/build/objects/tests/hooks/src/main.rt
+@@ -4,6 +4,7 @@
+ //! A function has a thunk, a recipe and a descriptor if its object points to it, or if a crate below
+ //! declares it, whose object may. The executables go in the folder that the argument names.
+ 
++use base::ItemId;
+ use codegen::{Unit, link_program, runtime_config};
+ use driver::Session;
+ use engine::Mode;
+@@ -72,8 +73,10 @@ fn main() {
+             built("meter", &meter, policy, &below[..1]),
+             top,
+         ];
+-        let file = link_program(all, "app", limits, runtime_config(), pool).expect("it links");
+-        let is_written = std::fs::write(&format!("{folder}/{name}"), &file.to_vec()).is_ok();
++        link_program(all, "app", limits, runtime_config(), pool).expect("it links");
++        let main = ItemId::root("app").child("main");
++        let mir = objects::to_mir(&[&own[0], &core, &meter], main);
++        let is_written = std::fs::write(&format!("{folder}/{name}"), &mir).is_ok();
+         println!("{name}: {is_written}");
+     }
+ }
+diff --git a/rattle/compiler/backend/build/objects/tests/retries/src/main.rt b/rattle/compiler/backend/build/objects/tests/retries/src/main.rt
+index 43d01e6..783fe9e 100644
+--- a/rattle/compiler/backend/build/objects/tests/retries/src/main.rt
++++ b/rattle/compiler/backend/build/objects/tests/retries/src/main.rt
+@@ -228,8 +228,9 @@ fn main() {
+                 runtime_config(),
+                 &alone,
+             );
+-            let bytes = file.expect("it links").to_vec();
+-            std::fs::write(&format!("{folder}/{name}"), &bytes).expect("a folder to write to");
++            file.expect("it links");
++            let mir = objects::to_mir(&[&own[0]], id("main"));
++            std::fs::write(&format!("{folder}/{name}"), &mir).expect("a folder to write to");
+         }
+     }
+ }
+diff --git a/rattle/compiler/backend/build/specializing/BUILD.bazel b/rattle/compiler/backend/build/specializing/BUILD.bazel
+index 80271ef..340d5b5 100644
+--- a/rattle/compiler/backend/build/specializing/BUILD.bazel
++++ b/rattle/compiler/backend/build/specializing/BUILD.bazel
+@@ -37,6 +37,7 @@ rattle_library(
+         "//compiler/backend/runtime",
+         "//compiler/base",
+         "//compiler/base/slices:base_slices",
++        "//compiler/encoding",
+         "//compiler/lemmas/goals:goal_lemmas",
+         "//compiler/lemmas/std:std_lemmas",
+         "//compiler/limits",
+diff --git a/rattle/compiler/backend/build/specializing/src/lib.rt b/rattle/compiler/backend/build/specializing/src/lib.rt
+index 9074212..61aaeaa 100644
+--- a/rattle/compiler/backend/build/specializing/src/lib.rt
++++ b/rattle/compiler/backend/build/specializing/src/lib.rt
+@@ -21,6 +21,7 @@ mod linked;
+ mod offers;
+ mod order;
+ mod part;
++mod program_mir;
+ mod reach;
+ mod share;
+ mod threads;
+@@ -49,6 +50,7 @@ use part::{compile_rest_under, scope_after};
+ pub use offers::is_of_library;
+ pub use part::{Part, compile_crate, compile_rest};
+ use pool::Pool;
++pub use program_mir::to_mir;
+ use runtime::RuntimeConfig;
+ use specializer::{Hint, Library, Policy};
+ use verdict::executable_beside;
+@@ -138,7 +140,9 @@ where
+ 
+     let linked = link_beside(parts, beside::cloned(more), main, limits, config, pool)?;
+     executable_beside(crates, main, limits, &linked)?;
+-    Ok(counted(&linked, fallbacks))
++    let mut built = counted(&linked, fallbacks);
++    built.bytes = to_mir(crates, main);
++    Ok(built)
+ }
+ 
+ fn counted(linked: &Linked, fallbacks: Vec<Fallback>) -> Built
+diff --git a/rattle/compiler/backend/build/specializing/src/program_mir.rt b/rattle/compiler/backend/build/specializing/src/program_mir.rt
+new file mode 100644
+index 0000000..98e4754
+--- /dev/null
++++ b/rattle/compiler/backend/build/specializing/src/program_mir.rt
+@@ -0,0 +1,35 @@
++// Copyright 2026 VegaLabs
++// SPDX-License-Identifier: Apache-2.0
++
++//! Gives a program's MIR, for a translator that makes an executable of it. `translate/src/file/program.rs` reads it.
++
++use base::ItemId;
++use codegen::{Named, Unit};
++use encoding::Encode;
++use link::Rope;
++
++/// Eight bytes that say what this is, the id of `main`, and then the functions and the declarations of all crates.
++pub fn to_mir(crates: &[Unit], main: ItemId) -> Rope {
++    let (mut functions, mut declarations) = (Vec::new(), Vec::new());
++    for unit in crates {
++        functions.extend(unit.functions());
++        declarations.extend(unit.declarations());
++    }
++    let mut out = b"VRTMIR02".to_vec();
++    out.extend_from_slice(&main.to_bits().to_le_bytes());
++    add_items(&mut out, &functions);
++    add_items(&mut out, &declarations);
++    Rope::from_vec(out)
++}
++
++/// Writes how many there are, and for each its id, its path and its packed MIR. Each of the last two has its length before it.
++fn add_items<T: Encode>(out: &mut Vec<u8>, items: &[&Named<T>]) {
++    out.extend_from_slice(&(items.len() as u32).to_le_bytes());
++    for it in items {
++        let path = it.name().as_str().as_bytes();
++        out.extend_from_slice(&it.id().to_bits().to_le_bytes());
++        out.extend_from_slice(&(path.len() as u32).to_le_bytes());
++        out.extend_from_slice(path);
++        out.extend_from_slice(&encoding::to_payload(it.item()));
++    }
++}
+diff --git a/rattle/compiler/backend/build/src/lib.rt b/rattle/compiler/backend/build/src/lib.rt
+index 7182a09..aadbdd4 100644
+--- a/rattle/compiler/backend/build/src/lib.rt
++++ b/rattle/compiler/backend/build/src/lib.rt
+@@ -41,6 +41,7 @@ pub use quick::hint_of;
+ use runtime::RuntimeConfig;
+ pub use specializer::DEFAULT_FUEL;
+ use specializer::Policy;
++pub use specializing::to_mir;
+ pub use steps::{
+     compile_crate, compile_crate_noting, executable_from, rewrite_crate, rewrite_crate_by,
+ };
+@@ -109,6 +110,7 @@ where
+                 if more.is_empty() {
+                     built.fallbacks.append(&mut notes);
+                     built.retries = retries;
++                    built.bytes = to_mir(program.crates, program.main);
+                     return Ok(built);
+                 }
+                 notes.append(&mut more);
+diff --git a/rattle/compiler/backend/build/tests/executables/beside/src/main.rt b/rattle/compiler/backend/build/tests/executables/beside/src/main.rt
+index 766e821..0dd2848 100644
+--- a/rattle/compiler/backend/build/tests/executables/beside/src/main.rt
++++ b/rattle/compiler/backend/build/tests/executables/beside/src/main.rt
+@@ -24,6 +24,9 @@ fn main() {
+ 
+     let more = code_of(&program, kernel, &pool);
+ 
++    // An x86-64 program has the code of `kernel`, and any other has to make its own of the MIR.
++    let mir = backend::to_mir(&program.units, program.main).to_vec();
++
+     let (mut units, mut clashes) = (Vec::new(), 0);
+     for unit in &program.units {
+         clashes += beside::check_ids(&more, unit.functions()).is_err() as usize;
+@@ -46,7 +49,7 @@ fn main() {
+     ] {
+         let built = backend::build(input, config, &mut workers, &pool).expect("it builds");
+         let all = built.optimized > 0 && built.optimized == built.offered;
+-        report(name, built.rewrites > 0, all, &built.bytes.to_vec());
++        report(name, built.rewrites > 0, all, &mir);
+     }
+ 
+     // Only a dev build's own stage counts what it changes.
+@@ -69,7 +72,7 @@ fn main() {
+     assert!(same.expect("it builds").bytes.to_vec() == built.bytes.to_vec());
+ 
+     let (changed, all) = (built.versions > 0, built.one_pass.is_empty());
+-    report("fuel", changed, all, &built.bytes.to_vec());
++    report("fuel", changed, all, &mir);
+ }
+ 
+ fn code_of(program: &Program, function: ItemId, pool: &Pool) -> Vec<Definition> {
+diff --git a/rattle/compiler/backend/build/tests/executables/copies/src/pointers.rt b/rattle/compiler/backend/build/tests/executables/copies/src/pointers.rt
+index 9aa4c26..999a6e9 100644
+--- a/rattle/compiler/backend/build/tests/executables/copies/src/pointers.rt
++++ b/rattle/compiler/backend/build/tests/executables/copies/src/pointers.rt
+@@ -38,11 +38,9 @@ pub fn check(folder: &str, workers: &mut Vec<Worker>, pool: &Pool) {
+     }
+     let (own, below) = (declared(&all[0]), declared(&all[1]));
+     println!("declared at the start: {own} by app, {below} by codes");
+-    write(
+-        folder,
+-        "pointing-objects",
+-        &link(&all, pool).expect("it links"),
+-    );
++    let mir = backend::to_mir(&program.units, program.main).to_vec();
++    link(&all, pool).expect("it links");
++    write(folder, "pointing-objects", &mir);
+ 
+     let fewer = without_thunks(&all[1]);
+     let codes = std::mem::replace(&mut all[1], fewer);
+@@ -51,11 +49,8 @@ pub fn check(folder: &str, workers: &mut Vec<Worker>, pool: &Pool) {
+ 
+     // Here shared code asks for what the crate below has copies of.
+     all[0] = object_of(&program, 0, Config::baseline(), workers, pool);
+-    write(
+-        folder,
+-        "pointing-shared",
+-        &link(&all, pool).expect("it links"),
+-    );
++    link(&all, pool).expect("it links");
++    write(folder, "pointing-shared", &mir);
+ 
+     let is_refused = is_refused(&program, workers, pool);
+     println!("a link with no descriptions refuses: {is_refused}");
+diff --git a/rattle/compiler/backend/build/tests/executables/corpus/src/lib.rt b/rattle/compiler/backend/build/tests/executables/corpus/src/lib.rt
+index e57e4f6..f7bd422 100644
+--- a/rattle/compiler/backend/build/tests/executables/corpus/src/lib.rt
++++ b/rattle/compiler/backend/build/tests/executables/corpus/src/lib.rt
+@@ -80,17 +80,15 @@ fn separately(program: &Program, workers: &mut Vec<Worker>, pool: &Pool) -> Opti
+         pool,
+     )
+     .ok()?;
+-    Some(
+-        executable_from(
+-            &program.units,
+-            program.main,
+-            &rewrites,
+-            CompilationConfig::default(),
+-            &linked,
+-        )
+-        .ok()?
+-        .to_vec(),
++    executable_from(
++        &program.units,
++        program.main,
++        &rewrites,
++        CompilationConfig::default(),
++        &linked,
+     )
++    .ok()?;
++    Some(backend::to_mir(&program.units, program.main).to_vec())
+ }
+ 
+ pub fn budget() -> Budget {
+diff --git a/rattle/compiler/backend/build/tests/executables/reached/src/misses.rt b/rattle/compiler/backend/build/tests/executables/reached/src/misses.rt
+index b88102c..a319bbe 100644
+--- a/rattle/compiler/backend/build/tests/executables/reached/src/misses.rt
++++ b/rattle/compiler/backend/build/tests/executables/reached/src/misses.rt
+@@ -40,9 +40,11 @@ pub fn report(program: &Program, folder: &str, pool: &Pool) {
+     println!("  nothing else fails: {}", other == 0);
+     println!("  some calls stay shared: {}", shared > 0);
+ 
+-    let (_, executable) = build(program, &[kept], &mut objects, pool).expect("an executable");
++    build(program, &[kept], &mut objects, pool).expect("an executable");
++    let crates: Vec<&Bodies> = program.bodies.iter().collect();
++    let mir = objects::to_mir(&crates, program.main);
+     let path = format!("{}/{}-missed", folder, program.name);
+-    println!("  written: {}", std::fs::write(&path, &executable).is_ok());
++    println!("  written: {}", std::fs::write(&path, &mir).is_ok());
+ }
+ 
+ /// Gives the top crate's code, and the executable.
+diff --git a/rattle/compiler/backend/codegen/optimizing/tests/vectors/src/driver.rt b/rattle/compiler/backend/codegen/optimizing/tests/vectors/src/driver.rt
+index 9884c65..71a8be0 100644
+--- a/rattle/compiler/backend/codegen/optimizing/tests/vectors/src/driver.rt
++++ b/rattle/compiler/backend/codegen/optimizing/tests/vectors/src/driver.rt
+@@ -130,7 +130,14 @@ fn run(main: &mut Writer, pools: &mut Vec<(Pool, Ty)>, case: &Case, id: u64) ->
+     for number in [step, next_step, (bytes + 7) / 8 + 1, case.nan_width] {
+         arguments.push(Constant(WORD, number as u64));
+     }
+-    main.call(NUMBER, DRIVE, &arguments)
++    // An optimizer that inlines across functions would copy the driver to each of thousands of calls, all in `main`.
++    let drive = FunctionRef::Function(item(DRIVE), List::new(&[]));
++    let drive = main.compute(POINTER, Rvalue::FunctionPointer(drive));
++    let (hide, known) = (Intrinsic::BlackBox(Ty::NonNull), [drive]);
++    let drive = main.compute(POINTER, Rvalue::Intrinsic(hide, List::new(&known)));
++    let hash = main.local(NUMBER);
++    main.push(Statement::Call(hash, FunctionRef::Indirect(drive), List::new(&arguments)));
++    Copy(hash)
+ }
+ 
+ fn report(main: &mut Writer, names: &mut Vec<u64>, hash: Operand, wanted: u64, name: &str) {
+diff --git a/rattle/compiler/backend/codegen/quick/tests/fetches/src/main.rt b/rattle/compiler/backend/codegen/quick/tests/fetches/src/main.rt
+index acbfe45..1bb8d6c 100644
+--- a/rattle/compiler/backend/codegen/quick/tests/fetches/src/main.rt
++++ b/rattle/compiler/backend/codegen/quick/tests/fetches/src/main.rt
+@@ -68,8 +68,8 @@ fn one_pass(program: &Program, pool: &Pool) -> Option<Vec<u8>> {
+     let piece = codegen::compile_piece(unit, &alone).ok()?;
+     let config = codegen::runtime_config();
+     let linked = codegen::link_pieces(vec![piece], program.main, limits, config, pool).ok()?;
+-    let bytes = codegen::executable_for(units, program.main, limits, &linked).ok()?;
+-    Some(bytes.to_vec())
++    codegen::executable_for(units, program.main, limits, &linked).ok()?;
++    Some(specializing::to_mir(units, program.main).to_vec())
+ }
+ 
+ /// No function may be left to the one-pass backend.
+diff --git a/rattle/compiler/backend/codegen/quick/tests/runs/src/main.rt b/rattle/compiler/backend/codegen/quick/tests/runs/src/main.rt
+index 46c0222..ea2584d 100644
+--- a/rattle/compiler/backend/codegen/quick/tests/runs/src/main.rt
++++ b/rattle/compiler/backend/codegen/quick/tests/runs/src/main.rt
+@@ -100,8 +100,8 @@ impl Flat {
+     }
+ 
+     fn save_from_code(&mut self, name: &str, program: &Program, seed: u64) {
+-        if let Some(program) = specialized::program(program, seed, &mut self.done) {
+-            save(&format!("code-{}", name), executable(&program, true, self));
++        if specialized::program(program, seed, &mut self.done).is_some() {
++            save(&format!("code-{}", name), executable(program, true, self));
+         }
+     }
+ }
+diff --git a/rattle/compiler/backend/codegen/quick/tests/settled/src/main.rt b/rattle/compiler/backend/codegen/quick/tests/settled/src/main.rt
+index 6495ff4..3b4cd43 100644
+--- a/rattle/compiler/backend/codegen/quick/tests/settled/src/main.rt
++++ b/rattle/compiler/backend/codegen/quick/tests/settled/src/main.rt
+@@ -352,20 +352,6 @@ fn main() {
+         };
+         save(group.0, executable(&program(&group), true, &mut flat));
+         declined += flat.codes.iter().filter(|it| it.is_empty()).count();
+-
+-        let (answers, subjects) = flat.codes[..flat.codes.len() - 1].split_at(2);
+-        let mut line = String::new();
+-        for (index, code) in subjects.iter().enumerate() {
+-            if index % CONDITIONS.len() == 0 {
+-                line.push(' ');
+-            }
+-            line.push(match answers.iter().position(|it| it == code) {
+-                Some(0) => '0',
+-                Some(_) => '1',
+-                None => '?',
+-            });
+-        }
+-        println!("{}:{line}", group.0);
+     }
+     println!("declined: {declined}");
+ }
+diff --git a/rattle/compiler/backend/codegen/quick/tests/vectors/src/harness.rt b/rattle/compiler/backend/codegen/quick/tests/vectors/src/harness.rt
+index 91c7054..b9b2c47 100644
+--- a/rattle/compiler/backend/codegen/quick/tests/vectors/src/harness.rt
++++ b/rattle/compiler/backend/codegen/quick/tests/vectors/src/harness.rt
+@@ -140,7 +140,7 @@ impl Group {
+                 let wanted = Constant(WORD, hashes[hashes.len() - 1 - index]);
+                 let differs = w.test(Ne, WORD, hash, wanted);
+                 w.open();
+-                w.assign(status, Constant(BYTE, index as u64 + 1));
++                w.assign(status, Constant(BYTE, (index as u64 + 1).min(255)));
+                 w.close_if(differs);
+             } else {
+                 w.store(Copy(line), 0, WORD, hash);
+diff --git a/rattle/compiler/backend/codegen/quick/tests/vectors/src/main.rt b/rattle/compiler/backend/codegen/quick/tests/vectors/src/main.rt
+index 9f0defe..706b405 100644
+--- a/rattle/compiler/backend/codegen/quick/tests/vectors/src/main.rt
++++ b/rattle/compiler/backend/codegen/quick/tests/vectors/src/main.rt
+@@ -93,8 +93,8 @@ impl Way {
+         match self {
+             Way::Mir => save(&name, executable(program, true, &mut flat)),
+             Way::Code => {
+-                if let Some(program) = specialized::program(program, tested, &mut flat.done) {
+-                    save(&name, executable(&program, true, &mut flat));
++                if specialized::program(program, tested, &mut flat.done).is_some() {
++                    save(&name, executable(program, true, &mut flat));
+                 }
+             }
+         }
+diff --git a/rattle/compiler/backend/codegen/quick/tests/written/src/main.rt b/rattle/compiler/backend/codegen/quick/tests/written/src/main.rt
+index 28fb548..382bc74 100644
+--- a/rattle/compiler/backend/codegen/quick/tests/written/src/main.rt
++++ b/rattle/compiler/backend/codegen/quick/tests/written/src/main.rt
+@@ -84,19 +84,20 @@ fn main() {
+             &format!("mir-{}", name),
+             executable(&program, true, &mut flat),
+         );
+-        let headers = specialized::program(&program, &mut flat.done);
++        specialized::program(&program, &mut flat.done);
+         println!("{} has {} functions from code", name, flat.done.len());
+         save(
+             &format!("code-{}", name),
+-            executable(&headers, true, &mut flat),
++            executable(&program, true, &mut flat),
+         );
+     }
+     println!("casts declined: {}", flat.declined);
+ 
+-    let headers = specialized::program(&loops::program(), &mut flat.done);
++    let program = loops::program();
++    specialized::program(&program, &mut flat.done);
+     let code = |id| flat.done[&ItemId::from_bits(id)].bytes();
+     println!("loads in repeated: {}", loops::loads(code(loops::REPEATED)));
+     println!("products in sixteen: {}", loops::products(code(loops::SIXTEEN)));
+     println!("products in stored: {}", loops::products(code(loops::STORED)));
+-    save("loops", executable(&headers, true, &mut flat));
++    save("loops", executable(&program, true, &mut flat));
+ }
+diff --git a/rattle/compiler/backend/passes/quick-specialize/tests/apart/src/steps.rt b/rattle/compiler/backend/passes/quick-specialize/tests/apart/src/steps.rt
+index a13f302..050a593 100644
+--- a/rattle/compiler/backend/passes/quick-specialize/tests/apart/src/steps.rt
++++ b/rattle/compiler/backend/passes/quick-specialize/tests/apart/src/steps.rt
+@@ -10,7 +10,7 @@ use pool::Pool;
+ use specializer::{Library, Shelf};
+ use specializer_programs::Program;
+ use specializing::{
+-    Linked, Part, compile_crate, compile_rest, executable_for, link_parts, shelf_of,
++    Linked, Part, compile_crate, compile_rest, executable_for, link_parts, shelf_of, to_mir,
+ };
+ 
+ /// One for each crate, in their order, and then the rest.
+@@ -57,11 +57,11 @@ pub fn link(program: &Program, fuel: u32, pool: &Pool) -> Result<Linked, BuildEr
+ 
+ pub fn build(program: &Program, fuel: u32, pool: &Pool) -> Result<Vec<u8>, BuildError> {
+     let linked = link(program, fuel, pool)?;
+-    Ok(executable_for(
++    executable_for(
+         &program.units,
+         program.main,
+         CompilationConfig::default(),
+         &linked,
+-    )?
+-    .to_vec())
++    )?;
++    Ok(to_mir(&program.units, program.main).to_vec())
+ }
+diff --git a/rattle/compiler/backend/passes/quick-specialize/tests/corpus/src/builds.rt b/rattle/compiler/backend/passes/quick-specialize/tests/corpus/src/builds.rt
+index a674317..2ab4e25 100644
+--- a/rattle/compiler/backend/passes/quick-specialize/tests/corpus/src/builds.rt
++++ b/rattle/compiler/backend/passes/quick-specialize/tests/corpus/src/builds.rt
+@@ -42,7 +42,6 @@ pub fn measure(programs: &[Program], library: &[&str], fuel: u32) -> (Split, u64
+     for program in programs {
+         if let Some(it) = build(program, fuel, 1) {
+             built += 1;
+-            measures.add(&it.bytes.to_vec(), library);
+             direct += it.direct as u64;
+         }
+     }

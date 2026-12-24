@@ -1,0 +1,21 @@
+//! Functions with contracts, as crates have that read files.
+
+/// The part of a buffer that starts at a place, if all of it is there. No sum here can overflow.
+pub fn end_of(start: usize, count: usize, length: usize) -> Option<usize>
+    ensures { elim result [ Some end ↦ (end ≡ start + count) × (end ≤ length) | None ↦ length < start + count ] }
+{
+    if start > length {
+        return None;
+    }
+    if count > length - start {
+        return None;
+    }
+    Some(start + count)
+}
+
+/// Never gives more than the limit.
+pub fn clamped(value: u32, limit: u32) -> u32
+    ensures { (result ≤ limit) × (result ≤ value) }
+{
+    if value > limit { limit } else { value }
+}

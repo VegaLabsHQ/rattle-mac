@@ -1,0 +1,9 @@
+{
+  "id": "vrc",
+  "command": ["node", "judge/vrc/run.ts"],
+  "tiers": { "change": [], "adoption": [] },
+  "seconds": 1200,
+  "gigabytes": 5,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "antt-link/", "chain/", "judge/sample/gen.ts", "judge/suite/", "patches/", "pins/", "probes/link/", "probes/sanitize/", "runtime/", "translate/", "vrc/"]
+}

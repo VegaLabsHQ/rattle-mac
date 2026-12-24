@@ -1,0 +1,41 @@
+#![dialect(Rust)]
+
+//! Checks that fail in a crate whose root is a `.rt` file in the dialect of Rust.
+
+/// Runs the check with this name, if it is one of these.
+pub fn run(name: &str, two: usize, all: &[u32]) -> Option<u32> {
+    Some(match name {
+        "dialect_index" => index(all, two + 9),
+        "dialect_add" => add(u32::MAX, two as u32),
+        "dialect_sub" => sub(two as u32),
+        "dialect_div" => div(two as i32),
+        "dialect_unwrap" => unwrap(all, two + 9),
+        _ => return None,
+    })
+}
+
+#[inline(never)]
+fn index(all: &[u32], at: usize) -> u32 {
+    all[at] // FAILS dialect_index
+}
+
+#[inline(never)]
+fn add(a: u32, b: u32) -> u32 {
+    a + b // FAILS dialect_add
+}
+
+fn sub(a: u32) -> u32 {
+    let least = 1;
+    least - a // FAILS dialect_sub
+}
+
+fn div(a: i32) -> u32 {
+    (100 / (a - 2)) as u32 // FAILS dialect_div
+}
+
+#[inline(never)]
+fn unwrap(all: &[u32], at: usize) -> u32 {
+    let found = all.get(at);
+    *found
+        .unwrap() // FAILS dialect_unwrap
+}

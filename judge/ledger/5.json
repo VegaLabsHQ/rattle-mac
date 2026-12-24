@@ -1,0 +1,12 @@
+{
+  "seed": "737",
+  "program": null,
+  "rootCause": "LLVM (Apple clang 21 and 23.1.1) drops a choice that gives a NaN for NaNs and negative numbers and else their square root, since that root is a NaN too, but it is one with other bits, so a canonical NaN had the bits of its operand",
+  "class": "nan-bits",
+  "component": "translate/src/arith.rs",
+  "foundBy": "mir",
+  "fix": null,
+  "test": "translate/tests/support/cases.rs::canonical_nans",
+  "severity": 1,
+  "state": "closed"
+}

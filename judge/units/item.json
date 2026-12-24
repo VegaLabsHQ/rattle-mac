@@ -1,0 +1,8 @@
+{
+  "id": "units",
+  "command": ["node", "judge/units/run.ts"],
+  "tiers": { "quick": ["--runtime", "plain"], "change": ["--runtime", "all"], "adoption": ["--runtime", "all"] },
+  "seconds": 1200,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "package.json", "ORIGINS.md", "antt-link/", "chain/", "judge/", "patches/", "pins/", "platform/", "runtime/", "translate/", "vrc/"]
+}

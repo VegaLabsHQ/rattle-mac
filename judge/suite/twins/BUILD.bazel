@@ -1,0 +1,126 @@
+"""Our own programs, each in place of official tests that can't pass on macOS. It checks there what those would, as far as macOS can.
+
+`../exceptions.json` says which test has which of these, and why it needs one. `../check_programs.py` runs them like the official tests.
+The interpreter has no limits, no files and no C, so it runs none of them.
+"""
+
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+load("//tests:defs.bzl", "OVERFLOWED", "program_test")
+
+# How many calls each of these makes inside one another, on which thread, with which limit, and how that ends. A call needs 16 to 32
+# bytes. macOS allows a limit of at most 65,520 KiB. The first thread has the 64 MiB that the linker has written, whatever the limit is.
+_STACKS = [
+    ("first_thread_ignores_a_limit", "first", 1500000, "-s 64", 0),
+    ("first_thread_overflows", "first", 5000000, "-s 65520", OVERFLOWED),
+    ("thread_has_the_most", "other", 1500000, "-s 65520", 0),
+    ("thread_overflows_the_most", "other", 5000000, "-s 65520", OVERFLOWED),
+]
+
+[
+    program_test(
+        name = name,
+        arguments = [
+            thread,
+            str(depth),
+        ],
+        interpret = False,
+        root = "stacks.rt",
+        status = status,
+        ulimits = [limit],
+        deps = ["//library/std"],
+    )
+    for name, thread, depth, limit, status in _STACKS
+]
+
+# Both of its threads need more than the usual 8 MiB.
+program_test(
+    name = "deeper_has_the_most",
+    interpret = False,
+    root = "//tests/config:deeper.rt",
+    ulimits = ["-s 65520"],
+    deps = ["//library/std"],
+)
+
+# The end of a stack is a page that nobody may touch, for C as for Rattle. So both end as whatever runs out of stack.
+program_test(
+    name = "c_overflows",
+    cc_deps = [],
+    interpret = False,
+    root = "//tests/ffi/overflow:src/main.rt",
+    status = OVERFLOWED,
+    deps = [
+        "//library/std",
+        "//tests/ffi/probes",
+    ],
+)
+
+program_test(
+    name = "ended_stacks",
+    interpret = False,
+    root = "ended_stacks.rt",
+    table_space = 1 << 20,
+    ulimits = [
+        "-s 32768",
+        "-v 262144",
+    ],
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "large_statics",
+    interpret = False,
+    root = "large_statics.rt",
+    status = 42,
+    deps = ["//library/std"],
+)
+
+# `stat -f '%Hr %Lr' /dev/null` says 3 and 2, and Linux writes such a pair as 3 * 256 + 2.
+program_test(
+    name = "extensions",
+    interpret = False,
+    output = "extensions.stdout",
+    root = "//tests/library/io:extensions.rt",
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "tree",
+    interpret = False,
+    output = "tree.stdout",
+    root = "tree.rt",
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "offsets",
+    input = "//tests/buffer_lists/offsets:output",
+    interpret = False,
+    output = "//tests/buffer_lists/offsets:output",
+    root = "offsets.rt",
+    deps = ["//library/std"],
+)
+
+cc_library(
+    name = "waiting",
+    srcs = ["waiting.c"],
+)
+
+program_test(
+    name = "signals",
+    cc_deps = [":waiting"],
+    interpret = False,
+    output = "signals.stdout",
+    root = "signals.rt",
+    signal = "TERM",
+    status = 15,
+    deps = ["//library/std"],
+)
+
+program_test(
+    name = "system_calls",
+    interpret = False,
+    output = "system_calls.stdout",
+    root = "system_calls.rt",
+    status = 42,
+    deps = ["//library/std"],
+)

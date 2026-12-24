@@ -1,0 +1,89 @@
+// SPDX-License-Identifier: Apache-2.0
+// Modified by VegaLabs from `src/main.rt` of `rattle/tests/programs/linux/unclaimed` and `others` of the official source (ORIGINS.md).
+
+//! What macOS can do of the official tests `tests/programs/linux/unclaimed` and `others`: calls of Linux that programs make by their own
+//! names, with descriptors and null pointers that the standard library never gives them. The others of those calls are refused by name when
+//! a program is built.
+
+use std::os::linux;
+
+const WORKING_DIRECTORY: u32 = 0xffff_ff9c;
+const O_NOCTTY: u32 = 0x100;
+const F_DUPFD: u32 = 0;
+
+/// It reads from the first descriptor what is written to the second.
+#[unconfined]
+fn make_pipe(from: u32, to: u32) -> bool {
+    let mut ends = [0; 8];
+    linux::pipe(&mut ends) == 0
+        && linux::fcntl_dupfd(ends[0] as u32, F_DUPFD, from) == from as isize
+        && linux::fcntl_dupfd(ends[4] as u32, F_DUPFD, to) == to as isize
+}
+
+/// Of descriptors 40 and 42, only 42 has anything to read. `others` asks `select`, and this asks `poll`.
+#[unconfined]
+fn finds_the_full_pipe() -> bool {
+    if !make_pipe(40, 41) || !make_pipe(42, 43) || linux::write(43, b"hi") != 2 {
+        return false;
+    }
+    let mut entries = [40, 0, 0, 0, 1, 0, 0, 0, 42, 0, 0, 0, 1, 0, 0, 0];
+    linux::poll(&mut entries, 2, 0) == 1 && entries[6] == 0 && entries[14] == 1
+}
+
+#[unconfined]
+#[never_panics]
+fn main() -> u8 {
+    let mut status = [0; 144];
+    let mut input = [0; 4];
+
+    if linux::open(b"none\0", O_NOCTTY, 0) >= 0 {
+        return 1;
+    }
+    if linux::openat(WORKING_DIRECTORY, b"none\0", O_NOCTTY, 0) >= 0 {
+        return 2;
+    }
+    if linux::renameat2(WORKING_DIRECTORY, b"none\0", WORKING_DIRECTORY, b"other\0", 0) >= 0 {
+        return 3;
+    }
+    if linux::fstat(1, &mut status) != 0 || status[25] == 0 {
+        return 4;
+    }
+    if linux::read(0, &mut input) != 0 {
+        return 5;
+    }
+    if linux::write(1, b"hi\n") != 3 {
+        return 6;
+    }
+    if unsafe { linux::close(0) } != 0 || unsafe { linux::close(0) } != -9 {
+        return 7;
+    }
+    if linux::nanosleep(Some(&[0; 16]), Some(&mut [0; 16])) != 0 {
+        return 8;
+    }
+    if linux::readlink(b"none\0", &mut [0; 32], 32) >= 0 {
+        return 9;
+    }
+    if unsafe { linux::dup2(1, 9) } != 9 {
+        return 10;
+    }
+
+    // Whether descriptor 9 can be written.
+    let mut entry = [9, 0, 0, 0, 4, 0, 0, 0];
+    if linux::poll(&mut entry, 1, 0) != 1 || entry[6] != 4 {
+        return 11;
+    }
+
+    // A null pointer, which gives EFAULT.
+    if linux::nanosleep(None, None) != -14 {
+        return 12;
+    }
+    if !finds_the_full_pipe() {
+        return 13;
+    }
+
+    // The first thread's id is the process's.
+    if linux::getpid() <= 0 || linux::getpid() != linux::gettid() || std::process::id() == 0 {
+        return 14;
+    }
+    linux::exit_group(42)
+}

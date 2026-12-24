@@ -1,0 +1,20 @@
+{
+  "format": 1,
+  "program": "link",
+  "target": "aarch64-macos",
+  "minimumSystem": "14.4",
+  "crates": [
+    {
+      "name": "link",
+      "root": "src/main.rs",
+      "dependencies": ["core", "std"],
+      "edition": 2024,
+      "features": [],
+      "env": {},
+      "debugAssertions": true,
+      "library": false
+    }
+  ],
+  "link": { "c": ["native/sum.c", "native/words.cpp"], "frameworks": ["AppKit", "Metal"], "archives": [], "bundle": null },
+  "axioms": []
+}

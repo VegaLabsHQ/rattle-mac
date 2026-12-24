@@ -1,0 +1,21 @@
+//! What the official tests `tests/programs/linux/signals` and `library/std/tests/system/signals` do with a descriptor for signals: a
+//! program with two threads waits for a signal, which would end it if a thread didn't block it.
+
+use std::thread;
+
+unsafe extern "C" {
+    safe fn block_signals();
+
+    safe fn wait_for_signal() -> i32;
+}
+
+fn main() -> u8 {
+    block_signals();
+    // The runtime starts this thread, and has to leave what is blocked.
+    thread::spawn_detached(|| loop {
+        thread::park();
+    });
+
+    println!("ready");
+    wait_for_signal() as u8
+}

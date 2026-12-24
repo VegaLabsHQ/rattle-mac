@@ -1,33 +1,213 @@
-{
-  "//compiler/backend/abi/tables/tests/races:races*": "the test needs types that are made as it runs, from tables. ARM64 code has a copy of a function for each type, and here their number doubles at each level",
-  "//compiler/backend/abi/tables/tests/nested_openings:nested_openings*": "an opened `dyn` has a copy of its code for each type behind it, and 200 openings inside one another would have 2^200",
-  "//tests/config:tables_fit*": "the test needs types that are made as it runs, from tables. ARM64 code has a copy of a function for each type, and here their number doubles at each level",
-  "//tests/config:tables_overflow*": "the test needs types that are made as it runs, from tables. ARM64 code has a copy of a function for each type, and here their number doubles at each level",
-  "//tests/config:in_main_overflows_the_default*": "macOS allows a stack limit of at most 64 MiB, so this `ulimit -s` fails",
-  "//tests/config:in_main_overflows*": "the main thread's stack is fixed at 32 MiB when the program is linked, so `ulimit -s` doesn't change it",
-  "//tests/config:in_main_has_no_limit*": "macOS allows a stack limit of at most 64 MiB, so this `ulimit -s` fails",
-  "//tests/config:in_main_has_a_huge_limit*": "macOS allows a stack limit of at most 64 MiB, so this `ulimit -s` fails",
-  "//tests/config:in_main_retries_with_*": "macOS has no limit on address space, so `ulimit -v` fails",
-  "//tests/config:in_thread_overflows_the_default*": "macOS allows a stack limit of at most 64 MiB, so this `ulimit -s` fails",
-  "//tests/config:in_thread_overflows_test": "a thread gets twice the stack that it asks for, since ARM64 frames are larger, and that is enough here",
-  "//tests/config:in_thread_overflows.*": "a thread gets twice the stack that it asks for, since ARM64 frames are larger, and that is enough here",
-  "//tests/config:in_thread_ignores_a_limit_above_memory*": "macOS allows a stack limit of at most 64 MiB, so this `ulimit -s` fails",
-  "//tests/config:in_thread_fits_the_default*": "macOS allows a stack limit of at most 64 MiB, so this `ulimit -s` fails",
-  "//tests/config:deeper_finishes*": "macOS allows a stack limit of at most 64 MiB, so this `ulimit -s` fails",
-  "//tests/config:deeper_fits_the_default*": "macOS allows a stack limit of at most 64 MiB, so this `ulimit -s` fails",
-  "//library/std/tests/threads/left_stacks:*": "macOS has no limit on address space, so `ulimit -v` fails",
-  "//library/std/tests/threads/released:*": "macOS has no limit on address space, so `ulimit -v` fails",
-  "//library/std/tests/system/signals:signals*": "macOS has no signalfd",
-  "//tests/programs/linux/signals:signals*": "macOS has no signalfd",
-  "//tests/programs/linux/others:others*": "the test makes Linux's own system calls, such as tee and splice",
-  "//tests/programs/linux/unclaimed:unclaimed*": "the test makes Linux's own system calls, such as clock_nanosleep and sched_getattr",
-  "//library/std/tests/system/dns:messages*": "the test names the loopback interface `lo`, and macOS calls it `lo0`",
-  "//tests/library/io:many_readers*": "macOS has no limit on address space, so `ulimit -v` fails",
-  "//tests/library/io:extensions*": "the test expects Linux's device number for /dev/null",
-  "//tests/library/paths:tree*": "the test creates a file whose name isn't UTF-8, which APFS refuses",
-  "//tests/buffer_lists/offsets:offsets*": "macOS has no flags for one read or write, such as RWF_DSYNC",
-  "//tests/library/pointers/heap:reclaimed*": "macOS has no limit on address space, so `ulimit -v` fails",
-  "//tests/library/pointers/heap:refused*": "macOS has no limit on address space, so `ulimit -v` fails",
-  "//tests/library/pointers/heap:unclaimed*": "macOS has no limit on address space, so `ulimit -v` fails",
-  "//tests/library/pointers/heap:rebuild*": "the test also measures where Linux places mappings, one below the other. macOS places them elsewhere"
-}
+[
+  {
+    "tests": "//tests/config:*in_main_has_no_limit.o?",
+    "kind": "macos-cannot",
+    "reason": "macOS allows a stack limit of at most 65,520 KiB, so the test's shell ends before the program starts",
+    "says": "ulimit: stack size: cannot modify limit",
+    "twin": "//build/twins:first_thread_ignores_a_limit"
+  },
+  {
+    "tests": "//tests/config:*in_main_has_a_huge_limit.o?",
+    "kind": "macos-cannot",
+    "reason": "macOS allows a stack limit of at most 65,520 KiB, so the test's shell ends before the program starts",
+    "says": "ulimit: stack size: cannot modify limit",
+    "twin": "//build/twins:first_thread_ignores_a_limit"
+  },
+  {
+    "tests": "//tests/config:*in_main_retries_with_*.o?",
+    "kind": "macos-cannot",
+    "reason": "macOS allows a stack limit of at most 65,520 KiB, so the test's shell ends before the program starts",
+    "says": "ulimit: stack size: cannot modify limit",
+    "twin": "//build/twins:first_thread_ignores_a_limit"
+  },
+  {
+    "tests": "//tests/config:*in_main_overflows_the_default.o?",
+    "kind": "macos-cannot",
+    "reason": "macOS allows a stack limit of at most 65,520 KiB, so the test's shell ends before the program starts",
+    "says": "ulimit: stack size: cannot modify limit",
+    "twin": "//build/twins:first_thread_overflows"
+  },
+  {
+    "tests": "//tests/config:*in_thread_overflows_the_default.o?",
+    "kind": "macos-cannot",
+    "reason": "macOS allows a stack limit of at most 65,520 KiB, so the test's shell ends before the program starts",
+    "says": "ulimit: stack size: cannot modify limit",
+    "twin": "//build/twins:thread_overflows_the_most"
+  },
+  {
+    "tests": "//tests/config:*in_thread_fits_the_default.o?",
+    "kind": "macos-cannot",
+    "reason": "macOS allows a stack limit of at most 65,520 KiB, so the test's shell ends before the program starts",
+    "says": "ulimit: stack size: cannot modify limit",
+    "twin": "//build/twins:thread_has_the_most"
+  },
+  {
+    "tests": "//tests/config:in_thread_ignores_a_limit_above_memory.o?",
+    "kind": "macos-cannot",
+    "reason": "macOS allows a stack limit of at most 65,520 KiB, so the test's shell ends before the program starts",
+    "says": "ulimit: stack size: cannot modify limit",
+    "twin": "//build/twins:thread_has_the_most"
+  },
+  {
+    "tests": "//tests/config:*deeper_fi*.o?",
+    "kind": "macos-cannot",
+    "reason": "macOS allows a stack limit of at most 65,520 KiB, so the test's shell ends before the program starts",
+    "says": "ulimit: stack size: cannot modify limit",
+    "twin": "//build/twins:deeper_has_the_most"
+  },
+  {
+    "tests": "//tests/config:*in_main_overflows.o?",
+    "kind": "macos-cannot",
+    "reason": "macOS gives the first thread the stack that the linker has written, which is 64 MiB, and doesn't look at the limit",
+    "says": "exited with 0, not 133",
+    "twin": "//build/twins:first_thread_overflows"
+  },
+  {
+    "tests": "//tests/config:hosted_in_main_has_no_room_to_start.o?",
+    "kind": "macos-cannot",
+    "reason": "macOS gives the first thread the stack that the linker has written, which is 64 MiB, and doesn't look at the limit",
+    "says": "exited with 0, not 133",
+    "twin": "//build/twins:first_thread_ignores_a_limit"
+  },
+  {
+    "tests": "//tests/ffi/overflow:overflow.o?",
+    "kind": "macos-cannot",
+    "reason": "the test expects Linux's SIGSEGV. macOS raises SIGBUS for the page below a stack, and the runtime makes it the abort of a full stack, whoever has filled that",
+    "says": "exited with 133, not 139",
+    "twin": "//build/twins:c_overflows"
+  },
+  {
+    "tests": "//tests/arrays/large:large.o?",
+    "kind": "macos-cannot",
+    "reason": "the program has 3.3 GiB of statics, and macOS starts none with more than 1,984 MiB, since its own libraries are at a fixed distance",
+    "says": "a variable can't have 3221225472 bytes",
+    "twin": "//build/twins:large_statics"
+  },
+  {
+    "tests": "//tests/library/io:extensions.o?",
+    "kind": "macos-cannot",
+    "reason": "the test expects the number that Linux gives the device /dev/null, and macOS gives it another",
+    "says": "770 770",
+    "twin": "//build/twins:extensions"
+  },
+  {
+    "tests": "//tests/library/paths:tree.o?",
+    "kind": "macos-cannot",
+    "reason": "the test makes a file whose name isn't UTF-8, and APFS refuses that",
+    "says": "Invalid or incomplete multibyte",
+    "twin": "//build/twins:tree"
+  },
+  {
+    "tests": "//library/std/tests/threads/left_stacks:left_stacks.o?",
+    "kind": "macos-cannot",
+    "reason": "the program starts threads until no address is left, and at that moment Apple's allocator may end a process that is starting one, with BUG IN LIBMALLOC",
+    "notRun": "of 100 runs one to two end like that, and the others pass",
+    "twin": "//build/twins:ended_stacks"
+  },
+  {
+    "tests": "//tests/ffi/late_return:late_return.o?",
+    "kind": "macos-cannot",
+    "reason": "a call goes on after its thread has ended, and macOS has freed the thread locals of the thread by then",
+    "says": "exited with 1, not 0",
+    "noTwin": "nothing may do this on macOS (`runtime/README.md`), so there is nothing to check. `tests/ffi/callbacks` checks calls that are suspended while their thread goes on"
+  },
+  {
+    "tests": "//library/std/tests/system/signals:signals.o?",
+    "kind": "linux-only-call",
+    "reason": "macOS has no `signalfd4`, by which a descriptor tells of signals",
+    "says": "the system call `signalfd4` isn't supported",
+    "twin": "//build/twins:signals"
+  },
+  {
+    "tests": "//tests/programs/linux/signals:signals.o?",
+    "kind": "linux-only-call",
+    "reason": "macOS has no `signalfd4`, by which a descriptor tells of signals",
+    "says": "the system call `signalfd4` isn't supported",
+    "twin": "//build/twins:signals"
+  },
+  {
+    "tests": "//tests/programs/linux/others:others.o?",
+    "kind": "linux-only-call",
+    "reason": "the program makes calls that only Linux has, like `tee`, `splice` and `capset`",
+    "says": "the system call `capset` isn't supported",
+    "twin": "//build/twins:system_calls"
+  },
+  {
+    "tests": "//tests/programs/linux/unclaimed:unclaimed.o?",
+    "kind": "linux-only-call",
+    "reason": "the program calls `clock_nanosleep` and `sched_getattr`, which only Linux has",
+    "says": "the system call `clock_nanosleep` isn't supported",
+    "twin": "//build/twins:system_calls"
+  },
+  {
+    "tests": "//tests/buffer_lists/offsets:offsets.o?",
+    "kind": "linux-only-call",
+    "reason": "macOS has no flag like RWF_APPEND, by which one write goes to the end of a file",
+    "says": "exited with 9, not 0",
+    "twin": "//build/twins:offsets"
+  },
+  {
+    "tests": "//compiler/backend/abi/tables/tests/races:races.o?",
+    "kind": "types-at-run-time",
+    "reason": "a function calls itself with two larger types each time. The translator refuses it by name after 262,144 copies, for which it needs more than the 1 GiB that a build has here",
+    "says": "the build ended with 125: guard: ended for its bytes,"
+  },
+  {
+    "tests": "//compiler/backend/abi/tables/tests/nested_openings:nested_openings.o?",
+    "kind": "types-at-run-time",
+    "reason": "a function has 200 opened `dyn`s inside one another, and would need 2^200 copies of its code",
+    "says": "in `nested_openings::ages`: it has too many `dyn`s open at once"
+  },
+  {
+    "tests": "//tests/config:tables_*.o?",
+    "kind": "types-at-run-time",
+    "reason": "a function calls itself with two larger types each time. The translator refuses it by name after 262,144 copies, for which it needs more than the 1 GiB that a build has here",
+    "says": "the build ended with 125: guard: ended for its bytes,"
+  },
+  {
+    "tests": "//tests/ffi/signals:signals.o?",
+    "kind": "types-at-run-time",
+    "reason": "a function calls itself with two larger types each time. The translator refuses it by name after 262,144 copies, for which it needs more than the 1 GiB that a build has here. The test sees whether a signal may interrupt the code that makes tables at run time, and we have none",
+    "says": "the build ended with 125: guard: ended for its bytes,"
+  },
+  {
+    "tests": "//tests/ffi/rust:rust.o?",
+    "kind": "bazel-only",
+    "reason": "it calls Rust, which Bazel's rules for Rust compile and link"
+  },
+  {
+    "tests": "//tests/ffi/rust/handles:handles.o?",
+    "kind": "bazel-only",
+    "reason": "it calls Rust, which Bazel's rules for Rust compile and link"
+  },
+  {
+    "tests": "//tests/ffi/verdict:verdict.o?",
+    "kind": "bazel-only",
+    "reason": "it calls Rust, which Bazel's rules for Rust compile and link"
+  },
+  {
+    "tests": "//tests/programs/assuming:assuming*.o?",
+    "kind": "bazel-only",
+    "reason": "it calls Rust, which Bazel's rules for Rust compile and link"
+  },
+  {
+    "tests": "//tests/programs/assembly/avx512:avx512.o?",
+    "kind": "x86-assembly-or-elf",
+    "reason": "it has assembly for x86-64 processors with AVX-512"
+  },
+  {
+    "tests": "//tests/programs/assembly/avx512_copies:avx512_copies.o?",
+    "kind": "x86-assembly-or-elf",
+    "reason": "it has assembly for x86-64 processors with AVX-512"
+  },
+  {
+    "tests": "//tests/programs/assembly/avx512_instructions:avx512_instructions.o?",
+    "kind": "x86-assembly-or-elf",
+    "reason": "it has assembly for x86-64 processors with AVX-512"
+  },
+  {
+    "tests": "//tests/programs/assembly/floats:floats.o?",
+    "kind": "x86-assembly-or-elf",
+    "reason": "it has assembly for x86-64 processors with AVX-512"
+  }
+]

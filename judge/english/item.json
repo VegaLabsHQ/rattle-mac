@@ -1,0 +1,8 @@
+{
+  "id": "english",
+  "command": ["node", "judge/english/run.ts"],
+  "tiers": { "quick": [], "change": [], "adoption": [] },
+  "seconds": 60,
+  "heavy": false,
+  "inputs": ["./"]
+}

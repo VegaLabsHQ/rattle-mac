@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "program": "contract",
+  "target": "aarch64-macos",
+  "minimumSystem": "14.4",
+  "crates": [
+    { "name": "contract", "root": "src/main.rt", "dependencies": ["core"], "edition": 2024, "features": [], "env": {}, "debugAssertions": true, "library": false }
+  ],
+  "link": { "c": [], "frameworks": [], "archives": [], "bundle": null },
+  "axioms": []
+}

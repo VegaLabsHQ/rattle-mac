@@ -1,0 +1,16 @@
+//! Calls one function of libSystem. The contract of `main` rests on that of the function, which is an axiom of its verdict.
+
+#![total]
+
+unsafe extern "C" {
+    #[total]
+    safe fn arc4random_uniform(bound: u32) -> u32
+        requires { 0 < bound }
+        ensures { result < bound };
+}
+
+fn main() -> u8
+    ensures { result ≡ 42 }
+{
+    if arc4random_uniform(10) < 10 { 42 } else { 1 }
+}

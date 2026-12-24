@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "rattle/library/std/tests/system/signals/src/main.rt",
+  "rootCause": "macOS has no `signalfd4`, `capset` or `clock_nanosleep`, so the translator refuses programs that use them",
+  "class": "linux-only-call",
+  "component": "runtime/calls.c",
+  "foundBy": "suite",
+  "fix": null,
+  "test": "judge/suite/twins/BUILD.bazel::signals",
+  "severity": 3,
+  "state": "closed"
+}

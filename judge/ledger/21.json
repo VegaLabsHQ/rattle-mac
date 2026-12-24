@@ -1,0 +1,12 @@
+{
+  "seed": "codegen/quick/tests/vectors/mir-half",
+  "program": "judge/llvm-known/mul-of-sum-with-zero-vector.ll",
+  "rootCause": "Apple clang 21 takes a vector of zeros whose bits are read as an integer for a constant integer when it selects instructions for (x + 0) * C, so AArch64TargetLowering::isMulAddWithConstProfitable reads a null pointer, so the linker ends with SIGSEGV and there is no executable",
+  "class": "llvm-crash",
+  "component": "judge/llvm-known/mul-of-sum-with-zero-vector.ll",
+  "foundBy": "vectors",
+  "fix": null,
+  "test": null,
+  "severity": 2,
+  "state": "open"
+}

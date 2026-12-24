@@ -1,0 +1,14 @@
+//! A program whose contracts say what it computes. The judge makes one of them false.
+
+/// Never gives more than the limit.
+fn clamped(value: u32, limit: u32) -> u32
+    ensures { result ≤ limit }
+{
+    if value > limit { limit } else { value }
+}
+
+fn main() -> u8
+    ensures { result ≡ 7 }
+{
+    if clamped(9, 7) <= 7 { 7 } else { 1 }
+}

@@ -1,0 +1,7 @@
+//! The official crate keeps large blocks here that were freed. `malloc` does that by itself, or a sanitizer in its place.
+
+pub fn has(size: usize) -> bool {
+    false
+}
+
+pub fn release() {}

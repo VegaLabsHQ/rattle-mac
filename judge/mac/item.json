@@ -1,0 +1,8 @@
+{
+  "id": "mac",
+  "command": ["node", "probes/mac/run.ts"],
+  "tiers": { "change": ["values", "crash", "binary"], "adoption": ["values", "crash", "binary"] },
+  "seconds": 1200,
+  "heavy": false,
+  "inputs": ["Cargo.toml", "Cargo.lock", "chain/", "patches/", "pins/", "probes/lib/", "probes/mac/", "runtime/", "translate/", "vrc/"]
+}

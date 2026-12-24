@@ -1,0 +1,7 @@
+{
+  "id": "mir-adoption",
+  "command": ["node", "judge/mir/run.ts"],
+  "tiers": { "adoption": ["--seeds", "1..899999,1000001..1100001", "--record", "build/mir/adoption"] },
+  "background": true,
+  "inputs": ["Cargo.toml", "Cargo.lock", "antt-link/", "chain/", "judge/mir/", "pins/", "runtime/", "translate/", "vrc/config/"]
+}

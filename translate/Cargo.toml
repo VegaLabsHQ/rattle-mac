@@ -1,9 +1,10 @@
+# Modified by VegaLabs from the port of roscopeco/rattle to macOS (Apache-2.0). ORIGINS.md has the original.
+
 [package]
-name = "rattle-arm64"
+name = "translate"
 version = "0.1.0"
 edition = "2024"
 
-[profile.release]
-debug = 1
-
-[workspace]
+[features]
+# Takes the order from all atomic operations. Only tests that have to see what then goes wrong turn it on.
+weak-atomics = []

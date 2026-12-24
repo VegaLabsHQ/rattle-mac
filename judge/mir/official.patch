@@ -1,0 +1,413 @@
+Has the official generator of random programs give their MIR in place of an executable.
+
+- `executable` in both crates gives the functions and the declarations of the program as bytes. The format is in
+  `translate/src/file/program.rs`. The crate `encoding` is what writes packed MIR.
+- `Overflow` hides its storage in every program, as it did for the seeds of the optimizer. LLVM drops storage that nothing uses,
+  and then makes a loop of the call, which never ends. MIR allows that: a call may run out of stack, but it doesn't have to.
+
+diff --git a/rattle/compiler/backend/codegen/baseline/tests/fuzz/src/build.rt b/rattle/compiler/backend/codegen/baseline/tests/fuzz/src/build.rt
+index f800ce7..d294447 100644
+--- a/rattle/compiler/backend/codegen/baseline/tests/fuzz/src/build.rt
++++ b/rattle/compiler/backend/codegen/baseline/tests/fuzz/src/build.rt
+@@ -1,144 +1,11 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-//! Compiles and links a program.
++//! Gives a program's MIR, for a translator that makes an executable of it.
+ 
+-use base::{ItemId, Name};
+-use codegen::define::{Scratch, define_declaration, define_function, laid_out_terms};
+-use layout::{ItemMap, Layouts};
+-use limits::CompilationConfig;
+-use mir::{Generics, List, Term};
+-use object::{Code, Contents, Declaration, Definition, Object, Runtime, Symbol};
+-use pool::Pool;
+-use runtime::RuntimeConfig;
+-use test_programs::{Fixed, Program};
+-use x64_backend::{Signature, Signatures};
++use test_programs::Program;
+ 
+-/// At least `gap` bytes of unused code go between the recipes of types and impls, and the functions.
+-/// `zeros` go before the tables and the thread locals.
+-pub fn executable(program: &Program, zeros: u64, gap: usize) -> Vec<u8> {
+-    let main = declare(Symbol::Function(Fixed::Main.id()));
+-    let limits = CompilationConfig::default();
+-    let reserve = tables::stack_reserve();
+-    let objects = vec![
+-        runtime::object(
+-            main,
+-            &runtime::Calls::all(),
+-            &runtime::Fills::new(),
+-            RuntimeConfig::new(reserve as u64),
+-            reserve
+-        ),
+-        tables::object(limits),
+-        compile(program, zeros, gap),
+-    ];
+-    let file = link::link(&objects, &Pool::new(1)).expect("the program links");
+-    file.to_vec()
+-}
+-
+-fn compile(program: &Program, zeros: u64, gap: usize) -> Object {
+-    let mut items = ItemMap::new(CompilationConfig::default());
+-    for (id, declaration) in &program.declarations {
+-        items.insert(*id, &declaration.get());
+-    }
+-
+-    let mut definitions = vec![define_code(
+-        Symbol::Runtime(Runtime::Copy),
+-        x64_backend::copy_routine()
+-    )];
+-    definitions.push(define_code(
+-        Symbol::Runtime(Runtime::Fill),
+-        x64_backend::fill_routine(),
+-    ));
+-    definitions.push(define_code(
+-        Symbol::Runtime(Runtime::Compare),
+-        x64_backend::compare_routine(),
+-    ));
+-    definitions.push(define_code(
+-        Symbol::Runtime(Runtime::Remainder),
+-        x64_backend::remainder_routine(),
+-    ));
+-    for (id, declaration) in &program.declarations {
+-        add_declaration(&mut definitions, *id, declaration.get(), &items);
+-    }
+-    definitions.push(define_code(
+-        Symbol::Function(ItemId::root("-gap")),
+-        Code::new(vec![0xcc; gap.max(1)], Vec::new()),
+-    ));
+-    definitions.push(define(
+-        Symbol::Static(ItemId::root("-zeros")),
+-        Contents::Zeroed(zeros, 1),
+-    ));
+-    add_functions(&mut definitions, program, &items);
+-
+-    Object::new(definitions, Vec::new())
+-}
+-
+-fn add_declaration(
+-    definitions: &mut Vec<Definition>,
+-    id: ItemId,
+-    declaration: mir::Declaration<'_>,
+-    items: &ItemMap,
+-) {
+-    let own = [Term::Named(id, List::empty())];
+-    let layouts = layouts(&laid_out_terms(&declaration, &own), items);
+-    let declared = declare(Symbol::Recipe(id));
+-    define_declaration(
+-        &declared,
+-        id,
+-        &declaration,
+-        &layouts,
+-        &mut Scratch::new(),
+-        definitions,
+-    )
+-    .expect("the declaration compiles");
+-}
+-
+-fn add_functions(definitions: &mut Vec<Definition>, program: &Program, items: &ItemMap) {
+-    let mut scratch = Scratch::new();
+-    let mut owned = Vec::new();
+-    for (id, packed) in &program.functions {
+-        let function = packed.get();
+-        let layouts = layouts(&function.generics, items);
+-        owned.push((
+-            *id,
+-            Signature::new(function.parameters.clone(), function.result, &layouts),
+-        ));
+-    }
+-
+-    let mut signatures = Signatures::new();
+-    for (id, signature) in &owned {
+-        signatures.insert(*id, signature);
+-    }
+-
+-    for (id, packed) in &program.functions {
+-        let (id, function) = (*id, packed.get());
+-        let layouts = layouts(&function.generics, items);
+-        let declared = declare(Symbol::Function(id));
+-        define_function(
+-            &declared,
+-            id,
+-            &function,
+-            &layouts,
+-            &signatures,
+-            &mut scratch,
+-            definitions,
+-        )
+-        .expect("the function compiles");
+-    }
+-}
+-
+-fn layouts<'a>(generics: &Generics<'_>, mut items: &'a ItemMap) -> Layouts<'a> {
+-    Layouts::new(generics, &mut items).expect("every item is there")
+-}
+-
+-fn declare(symbol: Symbol) -> Declaration {
+-    Declaration::new(symbol, Name::new(&format!("{symbol:?}")), Vec::new())
+-}
+-
+-fn define(symbol: Symbol, contents: Contents) -> Definition {
+-    Definition::new(declare(symbol), contents)
+-}
+-
+-fn define_code(symbol: Symbol, code: Code) -> Definition {
+-    define(symbol, Contents::Code(code))
++/// The other two arguments are about the layout of an executable, which this doesn't make.
++pub fn executable(program: &Program, _zeros: u64, _gap: usize) -> Vec<u8> {
++    program.to_mir()
+ }
+diff --git a/rattle/compiler/backend/codegen/baseline/tests/programs/BUILD.bazel b/rattle/compiler/backend/codegen/baseline/tests/programs/BUILD.bazel
+index 065f28e..d61db23 100644
+--- a/rattle/compiler/backend/codegen/baseline/tests/programs/BUILD.bazel
++++ b/rattle/compiler/backend/codegen/baseline/tests/programs/BUILD.bazel
+@@ -17,6 +17,7 @@ rattle_library(
+         "//compiler/backend/object",
+         "//compiler/backend/runtime",
+         "//compiler/base",
++        "//compiler/encoding",
+         "//compiler/interpreter",
+         "//compiler/limits",
+         "//compiler/mir",
+diff --git a/rattle/compiler/backend/codegen/baseline/tests/programs/src/aborts.rt b/rattle/compiler/backend/codegen/baseline/tests/programs/src/aborts.rt
+index af11ce8..0198fee 100644
+--- a/rattle/compiler/backend/codegen/baseline/tests/programs/src/aborts.rt
++++ b/rattle/compiler/backend/codegen/baseline/tests/programs/src/aborts.rt
+@@ -72,11 +72,9 @@ impl Generator {
+         let pointer = self.open_storage();
+         self.call_overflow();
+ 
+-        // O3 drops storage that nothing uses, and would then turn the call into an endless loop.
+-        if self.is_for_o3 {
+-            let hide = Intrinsic::BlackBox(Ty::NonNull);
+-            self.intrinsic(Ty::NonNull, hide, &[Operand::Copy(pointer)]);
+-        }
++        // An optimizer drops storage that nothing uses, and would then turn the call into an endless loop.
++        let hide = Intrinsic::BlackBox(Ty::NonNull);
++        self.intrinsic(Ty::NonNull, hide, &[Operand::Copy(pointer)]);
+         self.close_storage(pointer, storage);
+         self.end_body(Fixed::Overflow.id(), Constant(Ty::Unit, 0));
+     }
+diff --git a/rattle/compiler/backend/codegen/baseline/tests/programs/src/build.rt b/rattle/compiler/backend/codegen/baseline/tests/programs/src/build.rt
+index 2f67fb6..8a726f4 100644
+--- a/rattle/compiler/backend/codegen/baseline/tests/programs/src/build.rt
++++ b/rattle/compiler/backend/codegen/baseline/tests/programs/src/build.rt
+@@ -1,18 +1,14 @@
+ // Copyright 2026 Anthropic PBC
+ // SPDX-License-Identifier: Apache-2.0
+ 
+-//! Compiles and links a program.
++//! Gives a program's MIR, for a translator that makes an executable of it.
+ 
+-use crate::program::{Fixed, Program};
+-use base::{ItemId, Name};
+-use codegen::define::{Scratch, define_compiled, define_declaration, laid_out_terms};
+-use layout::{Item, Items, Layouts, Missing};
+-use limits::CompilationConfig;
+-use mir::{Function, Generics, List, Term};
+-use object::{Code, Contents, Declaration, Definition, Object, Runtime, Symbol};
+-use pool::Pool;
+-use runtime::RuntimeConfig;
+-use x64_backend::{Compiled, Refusal, Signature, Signatures};
++use crate::program::Program;
++use base::ItemId;
++use encoding::Encode;
++use layout::{Layouts, Missing};
++use mir::Function;
++use x64_backend::{Compiled, Refusal, Signatures};
+ 
+ pub trait Backend {
+     /// `None` leaves the function to the one-pass backend.
+@@ -44,173 +40,30 @@ impl From<Refusal> for Unbuilt {
+     }
+ }
+ 
+-/// A program's declarations, each after those that its layout needs.
+-#[derive(Drop)]
+-struct Declared {
+-    items: Vec<(ItemId, Item)>,
+-}
+-
+-impl Declared {
+-    /// The driver keeps each type's layout with it, which hides some fields' types from a function.
+-    fn new(program: &Program, keeps_layouts: bool) -> Result<Declared, Missing> {
+-        let mut declared = Declared { items: Vec::new() };
+-
+-        for (id, declaration) in &program.declarations {
+-            let mut item = Item::new(*id, &declaration.get());
+-            if keeps_layouts {
+-                item.lay_out(&mut &declared)?;
+-            }
+-            declared.items.push((*id, item));
+-        }
+-        Ok(declared)
+-    }
+-}
+-
+-impl<'a> Items<'a> for &'a Declared {
+-    fn get(&mut self, id: ItemId) -> Option<&'a Item> {
+-        let declared: &'a Declared = *self;
+-        Some(&declared.items.iter().find(|it| it.0 == id)?.1)
+-    }
+-
+-    fn limits(&self) -> CompilationConfig {
+-        CompilationConfig::default()
+-    }
+-}
+-
++/// The backend and the layouts are for machine code, which this doesn't make.
+ pub fn executable<B: Backend>(
+     program: &Program,
+-    keeps_layouts: bool,
+-    backend: &mut B,
++    _keeps_layouts: bool,
++    _backend: &mut B,
+ ) -> Result<Vec<u8>, Unbuilt> {
+-    link(compile(program, keeps_layouts, backend)?)
+-}
+-
+-/// Adds the runtime to the program's own code.
+-fn link(code: Object) -> Result<Vec<u8>, Unbuilt> {
+-    let copy = define_code(Symbol::Runtime(Runtime::Copy), x64_backend::copy_routine());
+-    let fill = define_code(Symbol::Runtime(Runtime::Fill), x64_backend::fill_routine());
+-    let compare = define_code(
+-        Symbol::Runtime(Runtime::Compare),
+-        x64_backend::compare_routine(),
+-    );
+-    let remainder = define_code(
+-        Symbol::Runtime(Runtime::Remainder),
+-        x64_backend::remainder_routine(),
+-    );
+-    let main = declare(Symbol::Function(Fixed::Main.id()));
+-    let limits = CompilationConfig::default();
+-    let reserve = tables::stack_reserve();
+-    let objects = vec![
+-        runtime::object(
+-            main,
+-            &runtime::Calls::all(),
+-            &runtime::Fills::new(),
+-            RuntimeConfig::new(reserve as u64),
+-            reserve
+-        ),
+-        tables::object(limits),
+-        Object::new(vec![copy, fill, compare, remainder], Vec::new()),
+-        code,
+-    ];
+-    match link::link(&objects, &Pool::new(1)) {
+-        Ok(file) => Ok(file.to_vec()),
+-        Err(error) => Err(Unbuilt::Link(error)),
+-    }
++    Ok(program.to_mir())
+ }
+ 
+-fn compile<B: Backend>(
+-    program: &Program,
+-    keeps_layouts: bool,
+-    backend: &mut B,
+-) -> Result<Object, Unbuilt> {
+-    let (items, mut definitions) = (Declared::new(program, keeps_layouts)?, Vec::new());
+-    for (id, declaration) in &program.declarations {
+-        add_declaration(&mut definitions, *id, declaration.get(), &items)?;
++impl Program {
++    /// Eight bytes that say what this is, and then the functions and the declarations.
++    pub fn to_mir(&self) -> Vec<u8> {
++        let mut out = b"VRTMIR01".to_vec();
++        add_items(&mut out, &self.functions);
++        add_items(&mut out, &self.declarations);
++        out
+     }
+-    add_functions(&mut definitions, program, &items, backend)?;
+-    Ok(Object::new(definitions, Vec::new()))
+-}
+-
+-fn add_declaration(
+-    definitions: &mut Vec<Definition>,
+-    id: ItemId,
+-    declaration: mir::Declaration<'_>,
+-    items: &Declared,
+-) -> Result<(), Unbuilt> {
+-    let own = [Term::Named(id, List::empty())];
+-    let layouts = layouts(&laid_out_terms(&declaration, &own), items)?;
+-    let declared = declare(Symbol::Recipe(id));
+-    define_declaration(
+-        &declared,
+-        id,
+-        &declaration,
+-        &layouts,
+-        &mut Scratch::new(),
+-        definitions,
+-    )?;
+-    Ok(())
+ }
+ 
+-fn add_functions<B: Backend>(
+-    definitions: &mut Vec<Definition>,
+-    program: &Program,
+-    items: &Declared,
+-    backend: &mut B,
+-) -> Result<(), Unbuilt> {
+-    let mut scratch = x64_backend::Scratch::new();
+-    let mut owned = Vec::new();
+-    for (id, packed) in &program.functions {
+-        let function = packed.get();
+-        let layouts = layouts(&function.generics, items)?;
+-        owned.push((
+-            *id,
+-            Signature::new(function.parameters.clone(), function.result, &layouts),
+-        ));
+-    }
+-
+-    let mut signatures = Signatures::new();
+-    for (id, signature) in &owned {
+-        signatures.insert(*id, signature);
+-    }
+-
+-    for (id, packed) in &program.functions {
+-        let (id, function) = (*id, packed.get());
+-        let layouts = layouts(&function.generics, items)?;
+-
+-        let compiled = backend.compile(id, &function, &layouts, &signatures);
+-        let compiled = match compiled {
+-            Some(compiled) => compiled,
+-            None =>
+-                x64_backend::compile(id, &function, &layouts, &signatures, false, &mut scratch)?,
+-        };
+-
+-        let declared = declare(Symbol::Function(id));
+-        let mut rest = Scratch::new();
+-        define_compiled(
+-            &declared,
+-            id,
+-            &function,
+-            &layouts,
+-            compiled,
+-            &mut rest,
+-            definitions,
+-        )?;
++/// Writes how many there are, and for each its id, the length of its packed MIR and that MIR.
++fn add_items<T: Encode>(out: &mut Vec<u8>, items: &[(ItemId, T)]) {
++    out.extend_from_slice(&(items.len() as u32).to_le_bytes());
++    for (id, item) in items {
++        out.extend_from_slice(&id.to_bits().to_le_bytes());
++        out.extend_from_slice(&encoding::to_payload(item));
+     }
+-    Ok(())
+-}
+-
+-fn layouts<'a>(generics: &Generics<'_>, mut items: &'a Declared) -> Result<Layouts<'a>, Missing> {
+-    Layouts::new(generics, &mut items)
+-}
+-
+-fn declare(symbol: Symbol) -> Declaration {
+-    Declaration::new(symbol, Name::new(&format!("{symbol:?}")), Vec::new())
+-}
+-
+-fn define(symbol: Symbol, contents: Contents) -> Definition {
+-    Definition::new(declare(symbol), contents)
+-}
+-
+-fn define_code(symbol: Symbol, code: Code) -> Definition {
+-    define(symbol, Contents::Code(code))
+ }
