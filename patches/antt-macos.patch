@@ -1,0 +1,101 @@
+diff --git a/antt/Cargo.lock b/antt/Cargo.lock
+index ea385ff15b28..100ec9b9dfd5 100644
+--- a/antt/Cargo.lock
++++ b/antt/Cargo.lock
+@@ -80,6 +80,7 @@ dependencies = [
+  "antt-ide",
+  "antt-judge",
+  "antt-matches",
++ "antt-process-sys",
+  "antt-proved",
+  "antt-refiner",
+  "antt-tactics",
+diff --git a/antt/crates/antt-elab/Cargo.toml b/antt/crates/antt-elab/Cargo.toml
+index 63a5666bc37d..4cb2bc16bd3e 100644
+--- a/antt/crates/antt-elab/Cargo.toml
++++ b/antt/crates/antt-elab/Cargo.toml
+@@ -30,6 +30,10 @@ antt-values = { path = "../antt-values" }
+ # already carries for its wire format
+ serde_json.workspace = true
+ 
++# the running executable's LC_UUID, which tells the cache one build from another
++[target.'cfg(target_os = "macos")'.dependencies]
++antt-process-sys = { path = "../antt-process-sys" }
++
+ # the second opinion of tools/cfg/recheck.toml
+ [target.'cfg(antt_recheck)'.dependencies]
+ antt-proved = { path = "../../kernels/proved" }
+diff --git a/antt/crates/antt-elab/src/artifact.rs b/antt/crates/antt-elab/src/artifact.rs
+index 49c11bc7afd8..672471926478 100644
+--- a/antt/crates/antt-elab/src/artifact.rs
++++ b/antt/crates/antt-elab/src/artifact.rs
+@@ -452,6 +452,14 @@ fn build_stamp() -> &'static (String, Option<String>) {
+ /// a note inside the file ([`build_id_of`]). Read from the file the process was started from:
+ /// `/proc/self/exe` opens that file even after a rebuild has put another at its path. `Err`: why
+ /// there is none to read, and what to do about it.
++#[cfg(target_os = "macos")]
++fn linker_build_id() -> Result<String, String> {
++    let id = antt_process_sys::executable_uuid().ok_or("its executable has no LC_UUID, which the linker writes unless it is given -no_uuid")?;
++    Ok(id.iter().map(|b| format!("{b:02x}")).collect())
++}
++
++/// On other systems. See above.
++#[cfg(not(target_os = "macos"))]
+ fn linker_build_id() -> Result<String, String> {
+     let mut exe = std::fs::File::open("/proc/self/exe").map_err(|e| {
+         format!("it cannot open its own executable to read the build id (/proc/self/exe: {e}). antt finds its executable through /proc, as on Linux: on a system without it there is no cache")
+@@ -465,6 +473,7 @@ fn linker_build_id() -> Result<String, String> {
+ /// linked without a build id, and for one whose headers do not hold together. It is the note
+ /// named `GNU` of type 3 in a `PT_NOTE` segment. Three reads where the first such segment holds it:
+ /// the file header, the table of program headers, the segment.
++#[cfg_attr(target_os = "macos", allow(dead_code))]
+ fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String> {
+     use std::io::SeekFrom;
+     let u16_at =
+@@ -519,6 +528,7 @@ fn build_id_of(file: &mut (impl std::io::Read + std::io::Seek)) -> Option<String
+ 
+ /// The build id among `notes`. Each note has the lengths of its name and its contents and its type, four bytes each,
+ /// then the name and the contents, each followed by padding up to an offset that is a multiple of `to`.
++#[cfg_attr(target_os = "macos", allow(dead_code))]
+ fn build_id_among(notes: &[u8], to: usize) -> Option<String> {
+     const NT_GNU_BUILD_ID: usize = 3;
+     let u32_at =
+diff --git a/antt/crates/antt-process-sys/src/lib.rs b/antt/crates/antt-process-sys/src/lib.rs
+index b8a2bfef0450..f4587e84cb6e 100644
+--- a/antt/crates/antt-process-sys/src/lib.rs
++++ b/antt/crates/antt-process-sys/src/lib.rs
+@@ -102,3 +102,34 @@ pub fn pid_alive(pid: u32) -> bool {
+     let r = unsafe { libc::kill(pid, 0) };
+     r == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+ }
++
++/// The running executable's `LC_UUID`, which the linker makes by hashing what it writes. This reads the header that is
++/// mapped into the process, and no file, so it is right even after a rebuild has put another file at the same path.
++#[cfg(target_os = "macos")]
++pub fn executable_uuid() -> Option<[u8; 16]> {
++    unsafe extern "C" {
++        /// The linker defines this in every executable: its own Mach-O header, with the load commands after it.
++        static _mh_execute_header: [u32; 8];
++    }
++    const LC_UUID: u32 = 0x1b;
++    /// Which of the header's words has the size of the commands, in bytes.
++    const SIZE_OF_COMMANDS: usize = 5;
++    // SAFETY: the header and its load commands are mapped, read-only, for as long as the process runs. The kernel
++    // refuses an executable whose commands run past `sizeofcmds`, and each read below is checked against that.
++    let commands = unsafe {
++        let header = &raw const _mh_execute_header;
++        std::slice::from_raw_parts(header.add(1).cast::<u8>(), (*header)[SIZE_OF_COMMANDS] as usize)
++    };
++    let u32_at = |at: usize| Some(u32::from_le_bytes(commands.get(at..at + 4)?.try_into().ok()?));
++    let mut at = 0;
++    loop {
++        let (kind, size) = (u32_at(at)?, u32_at(at + 4)? as usize);
++        if kind == LC_UUID {
++            return commands.get(at + 8..at + 24)?.try_into().ok();
++        }
++        if size < 8 {
++            return None;
++        }
++        at += size;
++    }
++}
