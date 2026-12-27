@@ -1,0 +1,8 @@
+{
+  "id": "faults",
+  "command": ["node", "judge/faults/run.ts"],
+  "tiers": { "adoption": ["--read"] },
+  "seconds": 600,
+  "heavy": false,
+  "inputs": ["chain/", "judge/", "probes/", "runtime/", "translate/", "vrc/"]
+}

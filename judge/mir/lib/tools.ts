@@ -2,7 +2,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { type CrateSources, crateSources, officialCrates } from '../../../chain/crates.ts';
-import { compileModules, type Level, linkProgram } from '../../../chain/lib/clang.ts';
+import { compileModules, compileRuntimeNow, type Level, linkProgram } from '../../../chain/lib/clang.ts';
 import { applyPatch, cloneFolder } from '../../../chain/lib/folder.ts';
 import { runMeasured } from '../../../chain/lib/measure.ts';
 import { run } from '../../../chain/lib/run.ts';
@@ -39,6 +39,10 @@ const WORK = join(REPOSITORY, 'build/mir');
 /** Where the tools go. Beside the programs there is what compiling another program with the official crates needs. */
 const TOOLS = join(WORK, 'tools');
 const PATCH = join(REPOSITORY, 'judge/mir/official.patch');
+
+/** A file that says that the tools stay as they are, though the translator or the runtime is no longer what they were built with. It has
+ * the hash of the runtime whose objects are there. */
+const KEPT = join(TOOLS, 'kept');
 
 /** What the compiler here, the generator and the runtime depend on. */
 const INPUTS = ['Cargo.lock', 'rust-toolchain.toml', 'antt-link/', 'chain/', 'judge/mir/lib/tools.ts', 'judge/mir/official.patch', 'pins/', 'runtime/', 'translate/src/', 'vrc/config/'];
@@ -155,10 +159,23 @@ async function buildTools(): Promise<void> {
   });
 }
 
+/** Keeps the tools that are there now, whatever changes afterwards. What is judged is still translated by the translator of this worktree
+ * and gets its runtime. This is for `judge/faults`, which plants a fault there and must not have it in what judges. */
+export async function keepTools(): Promise<void> {
+  await ensureTools();
+  writeFileSync(KEPT, hashOf(['runtime/']));
+}
+
 /** Gives all tools, and builds those that aren't there or that are made of something else than what is here now. */
 export async function ensureTools(): Promise<Tools> {
   const [done, key] = [join(TOOLS, 'key'), hashOf(INPUTS)];
-  if (!existsSync(done) || readFileSync(done, 'utf8') !== key) {
+  if (existsSync(KEPT)) {
+    const own = hashOf(['runtime/']);
+    if (readFileSync(KEPT, 'utf8') !== own) {
+      compileRuntimeNow(join(TOOLS, 'runtime'));
+      writeFileSync(KEPT, own);
+    }
+  } else if (!existsSync(done) || readFileSync(done, 'utf8') !== key) {
     rmSync(TOOLS, { recursive: true, force: true });
     for (const folder of ['crates', 'runtime']) mkdirSync(join(TOOLS, folder), { recursive: true });
     await buildTools();

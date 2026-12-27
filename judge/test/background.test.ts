@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { writeAll } from '../../chain/test/lib/files.ts';
 import { runText } from '../../chain/lib/run.ts';
-import { type Background, newestBackground, prepareBackground, runnerOf, startBackground } from '../lib/background.ts';
+import { type Background, backgroundOf, newestBackground, prepareBackground, runnerOf, startBackground } from '../lib/background.ts';
 import { git, runs, until } from './lib/fakes.ts';
 
 const work = mkdtempSync(join(tmpdir(), 'vega-background-test-'));
@@ -114,4 +114,16 @@ test('only a commit can be judged, and once', () => {
 
 test('a program that ends at once is an error with what it said', async () => {
   await assert.rejects(startBackground(prepare('broken', 'broken')), /program\.ts broken did not start\. The end of .*it is broken/s);
+});
+
+test('the run of a commit is found by it, also if another one was started later', () => {
+  const first = prepare('of-a-commit', 'word');
+  const parent = join(work, 'of-a-commit-runs');
+  const source = join(work, 'of-a-commit');
+  writeFileSync(join(source, 'source.txt'), 'two\n');
+  git(source, 'commit', '--quiet', '--all', '--message', 'Two');
+  assert.equal(backgroundOf('fake', runText('git', ['-C', source, 'rev-parse', 'HEAD']), parent), undefined);
+  const second = prepareBackground('fake', source, ['program.ts'], parent);
+  assert.deepEqual(backgroundOf('fake', first.commit, parent), first);
+  assert.deepEqual(newestBackground('fake', parent), second);
 });

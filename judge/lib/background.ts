@@ -88,8 +88,8 @@ export async function startBackground(background: Background): Promise<void> {
   }
 }
 
-/** Gives the run of a kind that was started last. */
-export function newestBackground(kind: string, parent: string = PARENT): Background {
+/** Gives all runs of a kind that are there, from the oldest to the newest. */
+function allBackgrounds(kind: string, parent: string): Background[] {
   const all = join(parent, kind);
   const folders = existsSync(all) ? readdirSync(all).map((name) => join(all, name)).filter((folder) => existsSync(join(folder, 'run.json'))) : [];
   const runs = folders.map((folder): Background => {
@@ -97,7 +97,17 @@ export function newestBackground(kind: string, parent: string = PARENT): Backgro
     if (typeof commit !== 'string' || typeof started !== 'string' || !Array.isArray(command) || !command.every((word) => typeof word === 'string')) throw new Error(`${folder} has a run.json that is no run`);
     return { folder, commit, command, started };
   });
-  const newest = runs.toSorted((a, b) => a.started.localeCompare(b.started)).at(-1);
-  if (newest === undefined) throw new Error(`no such run was started: there is none in ${all}`);
+  return runs.toSorted((a, b) => a.started.localeCompare(b.started));
+}
+
+/** Gives the run of a kind that was started last. */
+export function newestBackground(kind: string, parent: string = PARENT): Background {
+  const newest = allBackgrounds(kind, parent).at(-1);
+  if (newest === undefined) throw new Error(`no such run was started: there is none in ${join(parent, kind)}`);
   return newest;
+}
+
+/** Gives the run of a kind that judges a commit, or nothing if there is none. */
+export function backgroundOf(kind: string, commit: string, parent: string = PARENT): Background | undefined {
+  return allBackgrounds(kind, parent).find((run) => run.commit === commit);
 }

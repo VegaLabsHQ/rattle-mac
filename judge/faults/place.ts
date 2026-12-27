@@ -1,0 +1,241 @@
+/* The place where a fault is planted: a copy of a commit with a home folder of its own. Nothing that runs there can write anywhere else,
+ * and what takes too much of the computer is ended. A wrong translator or runtime may do anything that a program can, and what `vrc`
+ * keeps is named by hashes that a fault may make wrong. */
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { cloneFolder } from '../../chain/lib/folder.ts';
+import { run } from '../../chain/lib/run.ts';
+import { isObject, readObject } from '../lib/json.ts';
+import { lastLines, readOutcome } from '../lib/result.ts';
+import { compileProgram } from '../suite/run.ts';
+import { type Edit, withEdit } from './plant.ts';
+import { fileOf, type Rung } from './ladder.ts';
+
+/** What all programs of a rung may have at once: threads, processes, and MiB of memory and of files that are written by those that run.
+ * macOS panics at 6,144 threads, and this computer has 24 GB, which others use too. */
+const MOST: readonly string[] = ['1500', '600', '6144', '32768'];
+/** What the guard exits with if it has ended them. */
+const ENDED_BY_GUARD = 125;
+
+/** A rung with a fault may take this many times as long as without, and at least so many seconds. Others may use the computer. */
+const TIMES_AS_LONG = 4;
+const LEAST_SECONDS = 180;
+/** How long a rung may take without a fault, in seconds. Then it isn't known yet how long it takes. */
+const MOST_CLEAN = 7200;
+/** How long the guard may take to end all, in milliseconds. */
+const MOST_ENDING = 20_000;
+
+/** What of `~/.cache/vega` is only read: the tools and the official source. */
+const READ_ONLY = /^(?:llvm-|rattle-official-|rattle-ref-)/;
+/** What of the home folder is only read. */
+const LINKS = ['.cargo', '.rustup', '.gitconfig', '.vega/toolchains'];
+const STORE = '.cache/vega/rattle-store';
+/** What is in the store that no translator has made: the library that the compiler itself uses for proofs. */
+const ANTT = 'antt';
+const CRASH_REPORTS = 'Library/Logs/DiagnosticReports';
+
+/** How a rung has ended. */
+export interface Climb {
+  readonly rung: string;
+  readonly seconds: number;
+  /** `pass`, or what it found: `wrong` if it says so itself, and `limit` if it took too much */
+  readonly end: 'pass' | 'wrong' | 'limit';
+  /** What it said, if it didn't pass */
+  readonly what: string;
+}
+
+/** Finds in an output what is wrong. */
+export function findReason(output: string, errors: string): string {
+  const lines = `${output}\n${errors}`.split('\n');
+  const failed = lines.flatMap((line) => /^test (\S+)(?: - should panic)? \.\.\. FAILED$/.exec(line)?.[1] ?? /^\s*\u{2716} (.+?) \([\d.]+ms\)$/u.exec(line)?.[1] ?? []);
+  if (failed.length > 0) return `failed: ${[...new Set(failed)].slice(0, 5).join(', ')}${failed.length > 5 ? ` and others` : ''}`;
+  const error = lines.find((line) => /^(?:error|fatal|guard)\b/.test(line));
+  return error ?? lines.findLast((line) => line.trim() !== '') ?? 'it said nothing';
+}
+
+/** The most of a reason that is kept. */
+const MOST_SAID = 400;
+
+export class Place {
+  readonly #folder: string;
+  readonly #tree: string;
+  readonly #home: string;
+  /** What is without a fault: the folder `build` and what is known of each rung */
+  readonly #clean: string;
+  readonly #outputs: string;
+  /** Why no fault can be judged, if something fails without one */
+  readonly #problem: string;
+  readonly #most: readonly string[];
+
+  /** Another limit than `MOST` is for tests. */
+  constructor(folder: string, most: readonly string[] = MOST) {
+    this.#folder = folder;
+    this.#tree = join(folder, 'tree');
+    this.#home = join(folder, 'home');
+    this.#clean = join(folder, 'clean');
+    this.#outputs = join(folder, 'output');
+    this.#problem = join(folder, 'problem');
+    this.#most = most;
+  }
+
+  /** What keeps all faults from being judged, or nothing. */
+  problem(): string | undefined {
+    return existsSync(this.#problem) ? readFileSync(this.#problem, 'utf8') : undefined;
+  }
+
+  /** Lets a rung that didn't pass without a fault try again. */
+  forgetProblem(): void {
+    rmSync(this.#problem, { force: true });
+  }
+
+  /** Makes the home folder and builds all tools without a fault. Does nothing if that is done. */
+  async prepare(): Promise<void> {
+    mkdirSync(this.#outputs, { recursive: true });
+    if (existsSync(join(this.#clean, 'build'))) return;
+    rmSync(this.#home, { recursive: true, force: true });
+    for (const folder of ['.vega', STORE, 'Library/Logs']) mkdirSync(join(this.#home, folder), { recursive: true });
+    for (const link of [...LINKS, CRASH_REPORTS]) if (existsSync(join(homedir(), link))) symlinkSync(join(homedir(), link), join(this.#home, link));
+    const cache = join(homedir(), '.cache/vega');
+    for (const entry of readdirSync(cache).filter((name) => READ_ONLY.test(name))) symlinkSync(join(cache, entry), join(this.#home, '.cache/vega', entry));
+    const antt = join(homedir(), STORE, ANTT);
+    if (existsSync(antt)) cloneFolder(antt, join(this.#home, STORE, ANTT));
+    mkdirSync(this.#clean, { recursive: true });
+    compileProgram(join(this.#tree, 'judge/suite/guard.c'), join(this.#folder, 'guard'));
+    const build: Rung = { name: 'build', command: [process.execPath, 'judge/faults/run.ts', '--build'], inputs: [], readsCrashReports: false, isCertain: true };
+    this.#restoreSources();
+    const { end, what } = await this.#climb(build, MOST_CLEAN);
+    if (end !== 'pass') throw new Error(`the compiler could not be built: ${what}`);
+    this.#keepBuild();
+  }
+
+  /** Runs a rung with a fault. Gives nothing if that says nothing of the fault, since the rung doesn't pass now without it either. */
+  async climb(rung: Rung, fault: Edit): Promise<Climb | undefined> {
+    const problem = this.problem();
+    if (problem !== undefined) throw new Error(problem);
+    const seconds = this.#cleanSeconds(rung) ?? await this.#climbClean(rung, fault);
+    const climbed = await this.#climb(rung, Math.max(LEAST_SECONDS, seconds * TIMES_AS_LONG));
+    if (climbed.end === 'pass' || (climbed.end === 'wrong' && rung.isCertain)) return climbed;
+    const isRight = await this.#passesNow(rung, fault);
+    return isRight ? climbed : undefined;
+  }
+
+  /** Puts everything back, and plants a fault. */
+  plant(fault: Edit): void {
+    this.#restoreSources();
+    this.#restoreBuild();
+    const store = join(this.#home, STORE);
+    for (const entry of readdirSync(store).filter((name) => name !== ANTT)) rmSync(join(store, entry), { recursive: true, force: true });
+    const file = join(this.#tree, fault.file);
+    writeFileSync(file, withEdit(readFileSync(file, 'utf8'), fault));
+  }
+
+  #restoreSources(): void {
+    // This leaves the time of each file that is right already, so cargo compiles only what has changed.
+    run('git', ['-C', this.#tree, 'checkout', '--quiet', '--', 'translate', 'runtime']);
+  }
+
+  #restoreBuild(): void {
+    const build = join(this.#tree, 'build');
+    rmSync(build, { recursive: true, force: true });
+    cloneFolder(join(this.#clean, 'build'), build);
+  }
+
+  /** Keeps the folder `build` as it is now. */
+  #keepBuild(): void {
+    const [kept, partial, old] = ['build', 'build.partial', 'build.old'].map((name) => join(this.#clean, name));
+    if (kept === undefined || partial === undefined || old === undefined) throw new Error('unreachable');
+    for (const left of [partial, old]) rmSync(left, { recursive: true, force: true });
+    cloneFolder(join(this.#tree, 'build'), partial);
+    if (existsSync(kept)) renameSync(kept, old);
+    renameSync(partial, kept);
+    rmSync(old, { recursive: true, force: true });
+  }
+
+  /** How long a rung took without a fault, if it has run so. */
+  #cleanSeconds(rung: Rung): number | undefined {
+    const file = fileOf(this.#clean, rung, 'json');
+    const seconds = existsSync(file) ? readObject(file)['seconds'] : undefined;
+    return typeof seconds === 'number' ? seconds : undefined;
+  }
+
+  /** Runs a rung without a fault for the first time, and gives how long it took. What it leaves in `build` is there for all faults. */
+  async #climbClean(rung: Rung, fault: Edit): Promise<number> {
+    this.#restoreSources();
+    this.#restoreBuild();
+    const climbed = await this.#climb(rung, MOST_CLEAN);
+    if (climbed.end !== 'pass') {
+      const problem = `${rung.name} doesn't pass without a fault: ${climbed.what}`;
+      writeFileSync(this.#problem, problem);
+      throw new Error(problem);
+    }
+    this.#keepBuild();
+    writeFileSync(fileOf(this.#clean, rung, 'json'), `${JSON.stringify(climbed)}\n`);
+    this.plant(fault);
+    return climbed.seconds;
+  }
+
+  async #passesNow(rung: Rung, fault: Edit): Promise<boolean> {
+    const [output, kept] = ['out', 'found'].map((ending) => fileOf(this.#outputs, rung, ending));
+    if (output === undefined || kept === undefined) throw new Error('unreachable');
+    copyFileSync(output, kept);
+    this.#restoreSources();
+    this.#restoreBuild();
+    const { end, what } = await this.#climb(rung, MOST_CLEAN);
+    if (end !== 'pass') console.log(`${rung.name} doesn't pass without the fault now either: ${what}`);
+    this.plant(fault);
+    return end === 'pass';
+  }
+
+  /** Runs a rung on what is there now. */
+  async #climb(rung: Rung, seconds: number): Promise<Climb> {
+    const temporary = join(this.#folder, 'tmp');
+    rmSync(temporary, { recursive: true, force: true });
+    mkdirSync(temporary);
+    const [output, errors] = [fileOf(this.#outputs, rung, 'out'), fileOf(this.#outputs, rung, 'err')];
+    const profile = [
+      '(version 1)',
+      '(allow default)',
+      '(deny file-write*)',
+      `(allow file-write* (subpath "/dev") (subpath "${this.#folder}") (subpath "${join(homedir(), CRASH_REPORTS)}"))`,
+      // macOS runs a program that has the rights of its owner only outside of a sandbox. This one only reads.
+      '(allow process-exec (literal "/bin/ps") (with no-sandbox))',
+    ].join('');
+    const words = [...(rung.readsCrashReports ? ['--crash-reports'] : []), ...this.#most, '/usr/bin/sandbox-exec', '-p', profile, ...rung.command];
+    const env = { PATH: process.env['PATH'], USER: process.env['USER'], HOME: this.#home, TMPDIR: temporary, RUSTUP_HOME: join(homedir(), '.rustup'), CARGO_NET_OFFLINE: 'true' };
+    const files = [openSync(output, 'w'), openSync(errors, 'w')] as const;
+    const start = performance.now();
+    let isOverLimit = false;
+    try {
+      const guard = spawn(join(this.#folder, 'guard'), words, { cwd: this.#tree, env, stdio: ['ignore', ...files], detached: true });
+      const ended = once(guard, 'exit');
+      // The guard ends all that it has started. It does this too if this process ends.
+      const limit = setTimeout(() => {
+        isOverLimit = true;
+        guard.kill('SIGTERM');
+        setTimeout(() => guard.kill('SIGKILL'), MOST_ENDING).unref();
+      }, seconds * 1000);
+      const [status]: (number | null)[] = await ended;
+      clearTimeout(limit);
+      const took = Math.round((performance.now() - start) / 100) / 10;
+      const climbed = (end: Climb['end'], what: string): Climb => ({ rung: rung.name, seconds: took, end, what: what.slice(0, MOST_SAID) });
+      if (isOverLimit) return climbed('limit', `it took longer than ${Math.round(seconds)} s`);
+      if (status === ENDED_BY_GUARD) return climbed('limit', lastLines(errors, 1)[0] ?? '');
+      if (status === 0) return climbed('pass', '');
+      const { outcome, isGiven } = readOutcome({ status: status ?? null, isOverLimit, isOverMemory: false, seconds: took, groupBytes: 0, usage: null }, output);
+      return climbed('wrong', isGiven && outcome.result !== 'pass' ? outcome.reason : findReason(readFileSync(output, 'utf8'), readFileSync(errors, 'utf8')));
+    } finally {
+      for (const file of files) closeSync(file);
+    }
+  }
+}
+
+/** Reads what a file says of a rung. */
+export function checkClimb(value: unknown): Climb {
+  if (!isObject(value)) throw new Error('it is no result of a rung');
+  const { rung, seconds, end, what } = value;
+  if (typeof rung !== 'string' || typeof seconds !== 'number' || (end !== 'pass' && end !== 'wrong' && end !== 'limit') || typeof what !== 'string') throw new Error(`it is no result of a rung: ${JSON.stringify(value)}`);
+  return { rung, seconds, end, what };
+}
