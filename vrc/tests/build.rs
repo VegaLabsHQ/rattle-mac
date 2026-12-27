@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use support::bodies::Crate;
 use support::build::Builder;
 use support::encode::{Code, WRAPPING, binary, constant, function, id, rvalue, ty};
-use support::{Fake, crate_value, errors_of, folder, json_of, manifest, paths_in, until, write};
+use support::{
+    Borrower, Fake, crate_value, errors_of, folder, json_of, manifest, paths_in, until, write,
+};
 use vrc::json::{Value, parse};
 use vrc::manifest::Target;
 use vrc::pins::{apple_tools, tools_for};
@@ -163,6 +165,24 @@ fn an_edit_compiles_one_module_again() {
     edit(&fake, 1);
     assert_eq!(counts(&fake, &[]), done(0.0, 0.0));
     assert_eq!(fake.vrc(&["run"]).status.code(), Some(exit_code(1)));
+}
+
+/// What the compiler writes beside the MIR of a crate gets to LLVM.
+#[test]
+fn what_a_function_borrows_is_in_its_module() {
+    let fake = program("build-references");
+    let mut library = Borrower::new("library");
+    for number in 0..FUNCTIONS {
+        let mut it = Builder::new(&[], ty::u8());
+        let value = library.call(&mut it);
+        library.own.function(&format!("f{number}"), it.give(value));
+    }
+    library.write(&fake, "library", true);
+    counts(&fake, &[]);
+    library.write(&fake, "library", false);
+    let Counts { steps, modules, .. } = counts(&fake, &[]);
+    assert_eq!(steps, 2.0, "the library is checked again");
+    assert!(modules > 0.0, "its modules are the same");
 }
 
 /// The first bytes of all objects in the store, each once.

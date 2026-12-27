@@ -124,6 +124,7 @@ impl Request {
             jobs: common.jobs,
         };
         let compiled = front_end.compile()?;
+        let files = compiled.files();
         let tests = compiled.tests.expect("the front end was given a harness");
         let wanted = self.wanted(&tests)?;
 
@@ -142,7 +143,7 @@ impl Request {
         for (own, bodies, output) in [plain, (&harness.with_io, tests.with_io.as_ref(), with_io)] {
             if let Some(bodies) = bodies {
                 let own_bodies = slice::from_ref(bodies);
-                let bodies = [compiled.bodies.as_slice(), own_bodies].concat();
+                let bodies = [files.as_slice(), own_bodies].concat();
                 maker.make(&own.name, &bodies, &output)?;
                 programs.push(output);
             }

@@ -134,9 +134,9 @@ impl Request {
         let maker = Maker::new(clang, &toolchain, &[], &manifest, folder, &run, common.jobs)?;
         let prepared = checked.elapsed();
         let made = if is_library(&manifest) {
-            maker.make_library(name, &compiled.bodies, &output)?
+            maker.make_library(name, &compiled.files(), &output)?
         } else {
-            maker.make(name, &compiled.bodies, &output)?
+            maker.make(name, &compiled.files(), &output)?
         };
         let installing = Instant::now();
         if self.has_dsym {

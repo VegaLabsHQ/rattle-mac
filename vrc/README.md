@@ -98,7 +98,7 @@ vrc run --sanitize thread     # 두 스레드가 순서 없이 같은 메모리�
 
 ## 빌드의 순서
 
-1. **프런트 엔드** (`src/compile.rs`): crate 마다 공식 컴파일러의 `interface` 와 `bodies` 를 돌린다. crate 는 자기가 쓰는 crate 의 `interface` 만 기다린다. 한 crate 가 틀려도 그 crate 를 쓰지 않는 crate 는 끝까지 검사하고 오류를 모두 알린다.
+1. **프런트 엔드** (`src/compile.rs`): crate 마다 공식 컴파일러의 `interface` 와 `bodies` 를 돌린다. `bodies` 는 MIR 과 함께 어느 매개변수가 `&mut T` 나 `&T` 인지도 쓰고, 번역기는 그것을 LLVM 에 알린다 (`RULES.md` 의 "참조의 보장"). crate 는 자기가 쓰는 crate 의 `interface` 만 기다린다. 한 crate 가 틀려도 그 crate 를 쓰지 않는 crate 는 끝까지 검사하고 오류를 모두 알린다.
 2. **번역** (`translate/`): 라이브러리와 모든 crate 의 MIR 을 같은 프로세스에서 LLVM IR 모듈로 바꾼다. 언제나 프로그램 전체를 번역한다.
 3. **모듈** (`src/modules.rs`): 저장소에 없는 모듈만 clang 으로 컴파일한다. 모듈마다 프로세스 하나다. 여러 모듈을 한 프로세스에 넘겨도 CPU 시간이 줄지 않았다 (모듈 32개에서 4.1초와 4.2초).
 4. **연결** (`src/link.rs`): `link` 의 C 파일을 컴파일하고 (`src/foreign.rs`), 고정된 이름으로 연결한 뒤 제자리로 옮긴다. 이미 같은 바이트의 파일이 있으면 바꾸지 않는다. macOS 가 새 실행 파일을 처음 시작할 때마다 검사하기 때문이다.
@@ -110,7 +110,7 @@ vrc run --sanitize thread     # 두 스레드가 순서 없이 같은 메모리�
 
 ```
 <저장소>/interfaces/<키>/<SHA-256>.{rti,rtc}   다른 crate 가 읽는 것
-<저장소>/bodies/<키>/<SHA-256>.bodies          MIR
+<저장소>/bodies/<키>/<SHA-256>.{bodies,references}   MIR 과, 어느 매개변수가 참조인지 (translate/README.md)
 <저장소>/tests/<키>/<SHA-256>.tests            crate 의 테스트 목록
 <저장소>/objects/<키>/<SHA-256>.o              컴파일한 모듈과 C 파일
 <저장소>/antt/                                 증명 검사기의 라이브러리 (chain/antt.ts)

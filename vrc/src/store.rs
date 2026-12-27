@@ -32,7 +32,7 @@ const OWNER_WRITES: u32 = 0o200;
 pub enum Kind {
     /// What a crate is to those that use it: its `.rti` and its `.rtc`
     Interfaces,
-    /// The MIR of a crate
+    /// The MIR of a crate, and what that leaves out of its functions
     Bodies,
     /// The list of a crate's tests
     Tests,

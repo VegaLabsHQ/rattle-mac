@@ -11,6 +11,7 @@ while [ $# -gt 0 ]; do
         --crate-name) name=$2 ;;
         --output) output=$2 ;;
         --codegen-output) layouts=$2 ;;
+        --references-output) references=$2 ;;
         --if-io-tests) tested=$2 ;;
         --tests | --untracked | --sliced | --mir) shift; continue ;;
         --*) ;;
@@ -45,6 +46,10 @@ case $step in
             : > "$output"
         else
             cat "$root" > "$output"
+        fi
+        if [ -n "$references" ]; then
+            if [ -f "$beside/$name.references" ]; then own=$beside/$name; else own=$folder/no; fi
+            cat "$own.references" > "$references"
         fi
         ;;
     test-list)

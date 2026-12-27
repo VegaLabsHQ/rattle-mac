@@ -78,6 +78,8 @@ pub struct Harness {
 pub struct Compiled {
     /// The files with the MIR of the crates, in their order
     pub bodies: Vec<PathBuf>,
+    /// The files that say what MIR leaves out of the functions of each, in the same order (`translate::file::references`)
+    pub references: Vec<PathBuf>,
     /// What each of the crates is to those that use it
     pub interfaces: Vec<Interfaces>,
     /// What came of the harness, if there is one
@@ -86,6 +88,13 @@ pub struct Compiled {
     pub steps: usize,
     /// How many of them were not in the store
     pub run: usize,
+}
+
+impl Compiled {
+    /// All that `translate` reads of the crates
+    pub fn files(&self) -> Vec<PathBuf> {
+        [self.bodies.as_slice(), &self.references].concat()
+    }
 }
 
 /// The tests of a crate, and what calls them.
@@ -247,7 +256,9 @@ impl Attempt<'_> {
             // The steps that can run now share the threads.
             let threads = jobs.get().div_ceil(able.min(jobs.get()));
             let files = self.find_or_run(step, &self.units[own], threads)?;
-            if let [interface, layouts] = files.as_slice() {
+            if step == Step::Interfaces
+                && let [interface, layouts] = files.as_slice()
+            {
                 let (interface, layouts) = (interface.clone(), layouts.clone());
                 let is_first = self.made[own]
                     .set(Interfaces { interface, layouts })
@@ -257,19 +268,24 @@ impl Attempt<'_> {
             Ok(files)
         });
 
-        let (mut bodies, mut list, mut plain, mut with_io) = (Vec::new(), None, None, None);
+        let (mut bodies, mut references) = (Vec::new(), Vec::new());
+        let (mut list, mut plain, mut with_io) = (None, None, None);
         let (mut reports, mut outdated) = (Vec::new(), None);
         for (&(own, step), result) in steps.iter().zip(results) {
             let Unit { own, purpose, .. } = &self.units[own];
             match result {
                 // It waited for one that has failed.
                 None => {}
-                Some(Ok(mut files)) => {
-                    let path = files.pop().map(|it| it.path);
+                Some(Ok(files)) => {
+                    let mut paths = files.into_iter().map(|it| it.path);
+                    let path = paths.next();
                     match (step, purpose) {
                         // Those are in `made`.
                         (Step::Interfaces, _) => {}
-                        (Step::Bodies, Purpose::Part | Purpose::Tested) => bodies.extend(path),
+                        (Step::Bodies, Purpose::Part | Purpose::Tested) => {
+                            bodies.extend(path);
+                            references.extend(paths);
+                        }
                         (Step::Bodies, Purpose::Plain) => plain = path,
                         (Step::Bodies, Purpose::WithIo) => with_io = path,
                         (Step::TestList, _) => list = path,
@@ -315,6 +331,7 @@ impl Attempt<'_> {
         let interfaces = of_crates.map(|it| it.get().cloned());
         Ok(Ok(Compiled {
             bodies,
+            references,
             interfaces: interfaces
                 .collect::<Option<_>>()
                 .expect("each step has run"),
@@ -386,7 +403,13 @@ impl Attempt<'_> {
             Step::Interfaces => {
                 words.extend([output("rti"), text("--codegen-output"), output("rtc")])
             }
-            Step::Bodies => words.push(output("bodies")),
+            Step::Bodies => {
+                words.push(output("bodies"));
+                // What calls the tests borrows nothing that has to be fast.
+                if matches!(unit.purpose, Purpose::Part | Purpose::Tested) {
+                    words.extend([text("--references-output"), output("references")]);
+                }
+            }
             Step::TestList => words.push(output("tests")),
         }
         words.extend(

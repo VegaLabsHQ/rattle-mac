@@ -110,7 +110,7 @@ async function modulesOf(crates: readonly Crate[]): Promise<string[]> {
   const modules = join(WORK, `${program}-modules`);
   mkdirSync(WORK, { recursive: true });
   rmSync(modules, { recursive: true, force: true });
-  const [bodies, interfaces]: [string[], Map<string, CrateInterface>] = [[], new Map()];
+  const [written, interfaces]: [string[], Map<string, CrateInterface>] = [[], new Map()];
   for (const { name, root, dependencies, features } of crates) {
     const named = features.flatMap((feature) => ['--feature', `${name}/${feature}`]);
     const request = {
@@ -118,13 +118,14 @@ async function modulesOf(crates: readonly Crate[]): Promise<string[]> {
       crates: [...interfaces].filter(([it]) => dependencies.includes(it)).map(([, files]) => files),
       options: ['--cfg-target', 'aarch64-macos', '--edition', `${name}/2024`, ...named, '--no-debug-assertions', name],
     };
-    const [own, files] = [join(WORK, `${name}.bodies`), { types: join(WORK, `${name}.rti`), layouts: join(WORK, `${name}.rtc`) }];
-    await compileToMir(toolchain, { ...request, bodies: own });
-    bodies.push(own);
+    const [bodies, references] = [join(WORK, `${name}.bodies`), join(WORK, `${name}.references`)];
+    const files = { types: join(WORK, `${name}.rti`), layouts: join(WORK, `${name}.rtc`) };
+    await compileToMir(toolchain, { ...request, bodies, references });
+    written.push(bodies, references);
     if (name !== program) await compileInterface(toolchain, request, files);
     interfaces.set(name, files);
   }
-  await translateModules(ensureTranslator(), program, modules, [...LIBRARY_CRATES.map((crate) => join(toolchain.library, `${crate}.bodies`)), ...bodies]);
+  await translateModules(ensureTranslator(), program, modules, [...LIBRARY_CRATES.map((crate) => join(toolchain.library, `${crate}.bodies`)), ...written]);
   return readdirSync(modules).filter((file) => file.endsWith('.ll')).toSorted().map((file) => join(modules, file));
 }
 

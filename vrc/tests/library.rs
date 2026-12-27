@@ -10,7 +10,7 @@ use std::process::Command;
 use support::bodies::{Crate, Crossing};
 use support::build::Builder;
 use support::encode::{WRAPPING, binary, function, rvalue, ty};
-use support::{Fake, crate_value, errors_of, linked_manifest, object, write};
+use support::{Borrower, Fake, crate_value, errors_of, linked_manifest, object, write};
 use vrc::json::Value;
 use vrc::manifest::Target;
 use vrc::pins::{apple_tools, tools_for};
@@ -128,6 +128,26 @@ fn a_c_program_uses_a_library() {
         );
         assert!(before == after, "the same library was written again");
     }
+}
+
+/// What the compiler writes beside the MIR of a crate gets to LLVM here too.
+#[test]
+fn what_a_function_of_a_library_borrows_is_in_its_module() {
+    let fake = library("library-references", &["sum"], Value::Null);
+    let mut app = Borrower::new("app");
+    let mut it = Builder::new(&[], ty::u8());
+    let value = app.call(&mut it);
+    let reads = it.give(value);
+    let path = app.own.path("reads_it");
+    let crossing = Crossing::entry(&path, &reads, Some("sum"));
+    app.own.record(&path, &crossing.record());
+    app.own.function("reads_it", reads);
+    app.write(&fake, "app", true);
+    build(&fake, &[]);
+    let before = fake.objects();
+    app.write(&fake, "app", false);
+    build(&fake, &[]);
+    assert!(fake.objects() > before, "its modules are the same");
 }
 
 /// Has the manifest name this target, with the oldest system that it can have.

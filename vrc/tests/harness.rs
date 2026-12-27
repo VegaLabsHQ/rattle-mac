@@ -7,8 +7,8 @@ use std::fs;
 use std::process::{Command, Output};
 use support::bodies::Crate;
 use support::build::Builder;
-use support::encode::{constant, function, ty};
-use support::{Fake, crate_value, errors_of, folder, json_of, paths_in, until, write};
+use support::encode::{constant, function, id, ty};
+use support::{Borrower, Fake, crate_value, errors_of, folder, json_of, paths_in, until, write};
 use vrc::json::Value;
 use vrc::testing::{Ending, Expected, Runner, problem_of, read_list};
 
@@ -130,6 +130,30 @@ fn each_way_to_end_is_told_as_the_official_runner_tells_it() {
         said.contains("vrc: 6 passed, 6 failed, 1 ignored in "),
         "{said}"
     );
+}
+
+/// What the compiler writes beside the MIR of a tested crate gets to LLVM too.
+#[test]
+fn what_a_function_of_a_tested_crate_borrows_is_in_its_module() {
+    let fake = program("harness-references", "1 app::returns\n");
+    let app = Borrower::new("app");
+    let mut calls = Crate::new("app_tests");
+    calls.used = vec![("app".to_string(), id("app"))];
+    let call_test = calls.import("call_test", &[ty::i32()], ty::u8());
+    let mut it = Builder::new(&[], ty::u8());
+    app.call(&mut it);
+    let own = constant(ty::i32(), 0);
+    let code = it.call(ty::u8(), function(call_test, &[]), &[own]);
+    calls.function("main", it.give(code));
+    let harness = fake.folder.join("toolchain/harness");
+    write(&harness.join("app_tests.bodies"), calls.file());
+    let objects = [true, false].map(|has_unsafe| {
+        app.write(&fake, "app", has_unsafe);
+        let output = test(&fake, &[]);
+        assert!(output.status.success(), "{}", errors_of(&output));
+        fake.objects()
+    });
+    assert!(objects[1] > objects[0], "its modules are the same");
 }
 
 /// The text in this field of a line of JSON, or nothing.

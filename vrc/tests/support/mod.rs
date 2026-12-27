@@ -9,6 +9,9 @@ pub mod build;
 #[path = "../../../translate/tests/support/encode.rs"]
 pub mod encode;
 
+use bodies::{Crate, Function};
+use build::Builder;
+use encode::{Code, constant, copy, function, place, rvalue, statement, ty};
 use std::fs;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -156,6 +159,9 @@ impl Fake {
             let bodies = bodies::Crate::new(library).file();
             write(&toolchain.join(format!("library/{library}.bodies")), bodies);
         }
+        // What the compiler writes of a crate whose test has nothing else for it.
+        let nothing = bodies::Crate::new("nothing").references(false, &[]);
+        write(&toolchain.join("no.references"), nothing);
         for own in ["runtime", "harness"] {
             fs::create_dir(toolchain.join(own)).unwrap();
         }
@@ -286,6 +292,11 @@ impl Fake {
         write(&self.folder.join("toolchain/log"), "");
     }
 
+    /// How many modules and C files the store has objects of.
+    pub fn objects(&self) -> usize {
+        paths_in(&self.store().join("objects")).len()
+    }
+
     /// The folders of the store's entries, in order.
     pub fn entries(&self) -> Vec<PathBuf> {
         let kinds = ["interfaces", "bodies", "tests", "objects"];
@@ -295,6 +306,52 @@ impl Fake {
             .collect();
         all.sort();
         all
+    }
+}
+
+/// A crate with a function that borrows a byte, so that what LLVM is told depends on the file beside the MIR.
+pub struct Borrower {
+    pub own: Crate,
+    reads: u64,
+}
+
+impl Borrower {
+    pub fn new(name: &str) -> Self {
+        let mut own = Crate::new(name);
+        let mut it = Builder::new(&[ty::non_null()], ty::u8());
+        let value = it.set(ty::u8(), rvalue::load(place(copy(0), ty::u8(), &[])));
+        let reads = own.function("reads", it.give(value));
+        Borrower { own, reads }
+    }
+
+    /// Has another function call it with a byte of its own, and gives that byte, which is 0.
+    pub fn call(&self, it: &mut Builder) -> Code {
+        let (at, value) = (it.variable(ty::non_null()), it.variable(ty::u8()));
+        let byte = place(copy(at), ty::u8(), &[]);
+        it.add(statement::with_storage(
+            at,
+            ty::u8(),
+            &[
+                statement::store(byte, constant(ty::u8(), 0)),
+                statement::call(value, function(self.reads, &[]), &[copy(at)]),
+            ],
+        ));
+        copy(value)
+    }
+
+    /// Writes both files of the crate, which has the word `unsafe` or doesn't.
+    pub fn write(&self, fake: &Fake, name: &str, has_unsafe: bool) {
+        let pointees = Function {
+            parameters: vec![ty::u8()],
+            result: ty::unit(),
+            ..Function::default()
+        };
+        let beside = self
+            .own
+            .references(has_unsafe, &[(self.reads, vec![1], pointees)]);
+        let folder = fake.sources(name);
+        write(&folder.join(format!("{name}.bodies")), self.own.file());
+        write(&folder.join(format!("{name}.references")), beside);
     }
 }
 

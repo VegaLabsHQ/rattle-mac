@@ -80,10 +80,10 @@ fn each_step_gets_the_options_of_its_crate_and_what_it_depends_on() {
             "interface {first} app --output app.rti --codegen-output app.rtc {target} {of_app} {std} {low} app/src/app.rs"
         ),
         format!(
-            "bodies {first} low --output low.bodies {target} --edition low/2024 {core} low/src/low.rs"
+            "bodies {first} low --output low.bodies --references-output low.references {target} --edition low/2024 {core} low/src/low.rs"
         ),
         format!(
-            "bodies {first} app --output app.bodies {target} {of_app} {std} {low} app/src/app.rs"
+            "bodies {first} app --output app.bodies --references-output app.references {target} {of_app} {std} {low} app/src/app.rs"
         ),
     ];
     assert_eq!(steps.map(words), expected);
