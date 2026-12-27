@@ -4,7 +4,7 @@ mod support;
 
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt;
-use support::bodies::{Crate, Impl, Repr, with_checksum};
+use support::bodies::{Crate, Function, Impl, Repr, with_checksum};
 use support::build::Builder;
 use support::encode::{
     ANY_NAN, BINARY64, Code, SEQ_CST, STRICT, binary, constant, copy, function, id, impl_constant,
@@ -125,6 +125,62 @@ fn each_part_of_a_changed_file() {
     for length in [0, 10, 40, end / 2, end - 1] {
         refuses("shortened", &[file[..length].to_vec()], &["0.bodies"]);
     }
+}
+
+/// What is beside the bodies may say nothing, but not something wrong.
+#[test]
+fn each_part_of_a_changed_file_beside_the_bodies() {
+    let own = healthy();
+    let pointees = Function {
+        parameters: vec![ty::u64()],
+        result: ty::unit(),
+        ..Function::default()
+    };
+    let with = |passing: u8| own.references(false, &[(MARK, vec![passing], pointees.clone())]);
+    let file = with(1);
+    let (output, _) = translate("refused-no-references", "app", &[own.file(), file.clone()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let refuses = |name: &str, file: Vec<u8>, expected: &[&str]| {
+        let expected = [&["1.bodies"], expected].concat();
+        refuses(
+            &format!("references-{name}"),
+            &[own.file(), file],
+            &expected,
+        );
+    };
+    let line = file.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+    for (name, at, part) in [
+        ("bodies", line, "the first part"),
+        ("unsafe", line + 8, "the first part"),
+        ("function", line + 8 + 1 + 8 + 1, "the list of functions"),
+    ] {
+        let mut file = file.clone();
+        file[at] ^= 1;
+        refuses(name, file, &[part, "changed"]);
+    }
+    for length in [line, line + 5, file.len() / 2, file.len() - 1] {
+        refuses("shortened", file[..length].to_vec(), &[]);
+    }
+    refuses("passing", with(5), &["no parameter is passed in the way 5"]);
+}
+
+/// The files that are beside the bodies may come anywhere among them, and are never named in place of one.
+#[test]
+fn files_beside_the_bodies_in_any_order() {
+    let own = healthy();
+    let beside = own.references(false, &[]);
+    let mut other = Crate::new("other");
+    other.compiler = "fedcba9876543210".into();
+    refuses(
+        "references-first",
+        &[beside, own.file(), other.file()],
+        &["1.bodies", "2.bodies", "different compilers"],
+    );
 }
 
 #[test]

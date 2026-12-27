@@ -16,6 +16,7 @@ use crate::mir::{
     Local, Operand, Ordering, Place, Projection, Rvalue, Statement, Term, Ty,
 };
 use crate::names::TOO_DEEP;
+use crate::references::Borrowed;
 use crate::tables::{ConstantAt, Use, word_of_constant, word_of_number, word_of_part};
 use crate::types::{C, Env, Known, Lack, Layout, Parts, refused};
 use std::cell::Cell;
@@ -284,7 +285,9 @@ const RETURN: &str = "return";
 impl<'u, 'a> Fun<'u, 'a> {
     /// Translates a function, for these generic arguments.
     pub(crate) fn translate(unit: &'u Unit<'a>, found: &'a Defined, args: &[C]) -> Definition {
-        Self::define(unit, found, args, Self::signature, Self::function)
+        let borrowed = unit.types.borrowed(found, args);
+        let sign = |fun: &mut Self, function| fun.signature(function, &borrowed);
+        Self::define(unit, found, args, sign, Self::function)
     }
 
     /// Writes a function for one of the program's, with these generic arguments. The first step writes how its values
@@ -374,8 +377,8 @@ impl<'u, 'a> Fun<'u, 'a> {
         }
     }
 
-    /// How its values are passed, which every caller agrees on.
-    fn signature(&mut self, function: &'a Function) -> Known<()> {
+    /// How its values are passed, which every caller agrees on, and what is known of the memory that each parameter points to.
+    fn signature(&mut self, function: &'a Function, borrowed: &[Option<Borrowed>]) -> Known<()> {
         let result = self.concrete(function.result)?;
         self.never_returns = !self.unit.types.layout(result)?.inhabited;
         self.result = self.unit.pass(result)?;
@@ -383,7 +386,7 @@ impl<'u, 'a> Fun<'u, 'a> {
         if let Pass::Pointer = self.result {
             self.parameters.push(("ptr noalias".into(), "%ret".into()));
         }
-        for (index, ty) in function.parameters.iter().enumerate() {
+        for (index, (ty, borrowed)) in function.parameters.iter().zip(borrowed).enumerate() {
             let name = format!("%a{index}");
             match self.unit.pass(self.concrete(*ty)?)? {
                 Pass::Empty => {}
@@ -392,8 +395,17 @@ impl<'u, 'a> Fun<'u, 'a> {
                         .push(("ptr noalias nocapture readonly".into(), name));
                 }
                 Pass::Leaves(leaves) => {
-                    let named = |(part, Leaf { ty, fact, .. }): (usize, &Leaf)| {
-                        let told = format!("{ty} {}", fact.of_passed(ty));
+                    // A slice also has a length.
+                    let is_address = |leaf: &Leaf| leaf.fact == Fact::NonNull;
+                    let has_one = leaves.iter().filter(|leaf| is_address(leaf)).count() == 1;
+                    let named = |(part, leaf): (usize, &Leaf)| {
+                        let mut told = format!("{} {}", leaf.ty, leaf.fact.of_passed(&leaf.ty));
+                        if let Some(borrowed) = borrowed
+                            && has_one
+                            && is_address(leaf)
+                        {
+                            told += &borrowed.words();
+                        }
                         (told.trim_end().into(), format!("{name}.{part}"))
                     };
                     self.parameters.extend(leaves.iter().enumerate().map(named));

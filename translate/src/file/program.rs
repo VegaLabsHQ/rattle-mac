@@ -72,6 +72,8 @@ pub fn read(file: &[u8]) -> Result<Bodies> {
         roots: vec![main],
         foreign: Vec::new(),
         linked: Vec::new(),
+        checksum: 0,
+        borrowing: Vec::new(),
     })
 }
 

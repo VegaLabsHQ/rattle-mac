@@ -96,6 +96,8 @@ pub fn read(file: &[u8]) -> Result<Bodies> {
         // What an import is called by is in the MIR.
         foreign: Vec::new(),
         linked: Vec::new(),
+        checksum: 0,
+        borrowing: Vec::new(),
     })
 }
 

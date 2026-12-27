@@ -7,6 +7,7 @@
 
 use crate::c::record::Border;
 use crate::debug::Files;
+use crate::file::references::Borrowing;
 use crate::file::{Bodies, Defined};
 use crate::mir::{
     Declaration, Format, Generics, Impl, IntTy, ItemId, Repr, Static, Term, TermIndex, ThreadLocal,
@@ -157,6 +158,8 @@ pub struct Program<'a> {
     pub max_type_depth: u32,
     /// Only those with a body.
     pub functions: HashMap<ItemId, &'a Defined>,
+    /// Which of their parameters are references whose promises hold.
+    pub borrowing: HashMap<ItemId, &'a Borrowing>,
     pub types: HashMap<ItemId, &'a TypeDefinition>,
     pub impls: HashMap<ItemId, &'a Impl>,
     /// How many parts each impl of a trait has.
@@ -204,6 +207,7 @@ impl<'a> Program<'a> {
         let mut program = Program {
             max_type_depth: crates.first().map_or(0, |b| b.max_type_depth),
             functions: HashMap::new(),
+            borrowing: HashMap::new(),
             types: HashMap::new(),
             impls: HashMap::new(),
             part_counts: HashMap::new(),
@@ -223,6 +227,8 @@ impl<'a> Program<'a> {
                 return Err(vec!["a crate has no name".into()]);
             };
             program.crates.push(name);
+            let borrowing = bodies.borrowing.iter().map(|it| (it.id, it));
+            program.borrowing.extend(borrowing);
             for function in &bodies.functions {
                 program.claim(function.id, &function.name)?;
                 if function.function.is_some() {
@@ -381,6 +387,8 @@ pub struct Types<'a> {
     /// The handles that this thread has asked for.
     handles: RefCell<HashMap<Node, C>>,
     layouts: RefCell<HashMap<C, Memo<Shared<Layout>>>>,
+    /// What `may_change_unseen` gives.
+    pub(crate) changing: RefCell<HashMap<C, bool>>,
     parts: RefCell<HashMap<(C, u32), Memo<C>>>,
 }
 
@@ -461,6 +469,7 @@ impl<'a> Types<'a> {
             interner,
             handles: RefCell::default(),
             layouts: RefCell::default(),
+            changing: RefCell::default(),
             parts: RefCell::default(),
         }
     }

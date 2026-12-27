@@ -2,12 +2,19 @@
 
 mod support;
 
-use support::bodies::{Crate, Repr};
+use support::bodies::{Crate, Function, Repr};
 use support::build::Builder;
 use support::encode::{
     Code, constant, copy, field, function, place, rvalue, statement, term, ty, unaligned,
 };
 use support::{modules, text_of};
+
+/// How the source has a parameter, as the file beside the MIR says it.
+const OTHER: u8 = 0;
+const UNIQUE: u8 = 1;
+const SHARED: u8 = 2;
+const UNIQUE_SLICE: u8 = 3;
+const SHARED_SLICE: u8 = 4;
 
 /// A type, as the terms of a function that uses it, whose last one it is.
 #[derive(Clone)]
@@ -48,6 +55,8 @@ fn declared(
 struct Program {
     own: Crate,
     main: Builder,
+    /// What is written beside its MIR: functions, with how the source has their parameters and what those point to.
+    borrowing: Vec<(u64, Vec<u8>, Function)>,
 }
 
 impl Program {
@@ -55,6 +64,7 @@ impl Program {
         Program {
             own: Crate::new("app"),
             main: Builder::new(&[], ty::u8()),
+            borrowing: Vec::new(),
         }
     }
 
@@ -81,10 +91,49 @@ impl Program {
         self.main.call(ty::unit(), function(caller, &[]), &[]);
     }
 
+    /// Adds a function with one parameter, which the source has in this way as a reference to this type.
+    fn borrow(&mut self, name: &str, passing: u8, pointee: &Type) {
+        let is_slice = [UNIQUE_SLICE, SHARED_SLICE].contains(&passing);
+        let reference = if is_slice {
+            let id = self.own.slice(&self.own.path(&format!("{name}_slice")));
+            Type(vec![term::named(id, &[])])
+        } else {
+            scalar(ty::non_null())
+        };
+        let mut it = reference.builder(&[reference.ty()], false);
+        it.add(statement::give(constant(ty::u32(), 0)));
+        self.add(name, it);
+        self.note(name, passing, pointee);
+    }
+
+    /// Says of a function with one parameter what the source has it as.
+    fn note(&mut self, name: &str, passing: u8, pointee: &Type) {
+        let pointees = Function {
+            terms: pointee.0.clone(),
+            parameters: vec![pointee.ty()],
+            result: ty::unit(),
+            ..Function::default()
+        };
+        let id = self.own.id(name);
+        self.borrowing.push((id, vec![passing], pointees));
+    }
+
     /// The text of the whole program, without where its instructions are from.
-    fn text(mut self, name: &str) -> String {
+    fn text(self, name: &str) -> String {
+        self.text_with(name, &[], |own, borrowing| own.references(false, borrowing))
+    }
+
+    /// The same with other crates, and with this file beside its own.
+    fn text_with(
+        mut self,
+        name: &str,
+        others: &[Crate],
+        references: impl FnOnce(&Crate, &[(u64, Vec<u8>, Function)]) -> Vec<u8>,
+    ) -> String {
         self.own.function("main", self.main.done());
-        let text = text_of(&modules(name, "app", &[self.own.file()]));
+        let mut files: Vec<_> = others.iter().map(Crate::file).collect();
+        files.extend([self.own.file(), references(&self.own, &self.borrowing)]);
+        let text = text_of(&modules(name, "app", &files));
         let line = |line: &str| line.split(", !dbg ").next().unwrap().to_string() + "\n";
         text.lines().map(line).collect()
     }
@@ -773,4 +822,275 @@ fn a_closure_is_in_each_module_that_uses_it() {
             "{line}"
         );
     }
+}
+
+/// How a function has its parameters, without their names.
+fn parameters_of(text: &str, name: &str) -> String {
+    let line = text_in(text, name).lines().next().unwrap();
+    let all = line.split_once("\"(").unwrap().1;
+    let all = all.split_once(") nounwind").unwrap().0;
+    let without_names = |it: &str| it.split(" %a").next().unwrap().to_string();
+    all.split(", ")
+        .map(without_names)
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+const UNTOLD: &str = "ptr noundef nonnull";
+
+/// What LLVM is told of a reference in a crate without `unsafe`, by the type that it points to.
+#[test]
+fn a_reference_is_to_memory_that_nothing_else_uses() {
+    let mut program = Program::new();
+    let pair = [vec![ty::u8(), ty::u64()]];
+    let pair = declared(&mut program.own, "Pair", &[], &pair, Repr::default());
+    // What a value only points to may change. The type of the pointer doesn't even say what that is.
+    let owner = [vec![ty::non_null(), ty::usize()]];
+    let owner = declared(&mut program.own, "Owner", &[], &owner, Repr::default());
+    let numbers = Type(vec![term::array(ty::u32(), 5)]);
+    let all = [
+        ("number", scalar(ty::u32()), "dereferenceable(4) align 4"),
+        ("pair", pair, "dereferenceable(16) align 8"),
+        ("owner", owner, "dereferenceable(16) align 8"),
+        ("numbers", numbers, "dereferenceable(20) align 4"),
+    ];
+    for (name, pointee, _) in &all {
+        program.borrow(&format!("unique_{name}"), UNIQUE, pointee);
+        program.borrow(&format!("shared_{name}"), SHARED, pointee);
+        program.borrow(&format!("unique_slice_{name}"), UNIQUE_SLICE, pointee);
+        program.borrow(&format!("shared_slice_{name}"), SHARED_SLICE, pointee);
+        program.borrow(&format!("other_{name}"), OTHER, pointee);
+    }
+    let text = program.text("facts-references");
+    for (name, _, extent) in &all {
+        let has = |kind: &str| parameters_of(&text, &format!("{kind}_{name}"));
+        assert_eq!(has("unique"), format!("{UNTOLD} noalias {extent}"));
+        assert_eq!(has("shared"), format!("{UNTOLD} noalias readonly {extent}"));
+        assert_eq!(has("other"), UNTOLD, "{name}");
+        // A slice may have no elements. Its length isn't known here, and nothing is told of that.
+        let has = |kind: &str| parameters_of(&text, &format!("{kind}_slice_{name}"));
+        let align = extent.split_once(' ').unwrap().1;
+        let length = "i64 noundef";
+        assert_eq!(has("unique"), format!("{UNTOLD} noalias {align}, {length}"));
+        let shared = format!("{UNTOLD} noalias readonly {align}, {length}");
+        assert_eq!(has("shared"), shared, "{name}");
+    }
+}
+
+/// The bytes of some types are used through other pointers too. Nothing is told of references to those.
+#[test]
+fn nothing_is_said_of_references_to_what_others_may_use() {
+    let mut program = Program::new();
+    let mut core = Crate::new("core");
+    // The compiler marks an `UnsafeCell` and the frame of a coroutine so, and nothing else.
+    let hidden = Repr {
+        hides_niche: true,
+        ..Repr::default()
+    };
+    let cell = core.ty(
+        "cell::UnsafeCell",
+        1,
+        &[],
+        &[vec![ty::term(0)]],
+        hidden.clone(),
+    );
+    let pinned = core.structure("marker::PhantomPinned", 0, &[], &[]);
+    // This is in a `Waker`, and hides a task that can have a cell.
+    let word = [term::uninit(ty::non_null())];
+    let task = core.structure(
+        "task::handle::Handle",
+        0,
+        &word,
+        &[ty::term(0), ty::non_null()],
+    );
+    let own = &mut program.own;
+    let frame = own.ty("frame", 0, &[], &[vec![ty::u64()]], hidden);
+    let never = own.ty("Never", 0, &[], &[], Repr::default());
+    let half_terms = [term::named(never, &[])];
+    let half = own.structure("Half", 0, &half_terms, &[ty::u32(), ty::term(0)]);
+    let of_cell = || vec![term::of(ty::u32()), term::named(cell, &[0])];
+    let in_struct = [vec![ty::u64(), ty::term(1)]];
+    let in_struct = own.structure("InStruct", 0, &of_cell(), &in_struct[0]);
+    let in_variant = [vec![], vec![ty::u8()], vec![ty::u64(), ty::term(1)]];
+    let in_variant = own.ty("InVariant", 0, &of_cell(), &in_variant, Repr::default());
+    let pinned_terms = [term::named(pinned, &[])];
+    let stays = own.structure("Stays", 0, &pinned_terms, &[ty::u64(), ty::term(0)]);
+    let deep_terms = [term::named(in_variant, &[]), term::array(ty::term(0), 3)];
+    let deep = own.structure("Deep", 0, &deep_terms, &[ty::u8(), ty::term(1)]);
+    let plus = |mut terms: Vec<Code>, last| {
+        terms.push(last);
+        Type(terms)
+    };
+    let named = |id| Type(vec![term::named(id, &[])]);
+    let all = [
+        ("cell", Type(of_cell())),
+        ("cells", plus(of_cell(), term::array(ty::term(1), 2))),
+        ("uninit_cell", plus(of_cell(), term::uninit(ty::term(1)))),
+        ("in_struct", named(in_struct)),
+        ("in_variant", named(in_variant)),
+        ("deep", named(deep)),
+        ("frame", named(frame)),
+        ("stays", named(stays)),
+        ("task", named(task)),
+        // No byte of these is used at all.
+        ("unit", scalar(ty::unit())),
+        ("no_numbers", Type(vec![term::array(ty::u32(), 0)])),
+        // No such value is there to point to.
+        ("never", named(never)),
+        ("half", named(half)),
+    ];
+    for (name, pointee) in &all {
+        program.borrow(&format!("unique_{name}"), UNIQUE, pointee);
+        program.borrow(&format!("shared_{name}"), SHARED, pointee);
+        program.borrow(&format!("unique_slice_{name}"), UNIQUE_SLICE, pointee);
+        program.borrow(&format!("shared_slice_{name}"), SHARED_SLICE, pointee);
+    }
+    // A type is told apart by what its own arguments are. This one is a number here, and a cell above.
+    let number = Type(vec![term::uninit(ty::u32())]);
+    program.borrow("uninit_number", UNIQUE, &number);
+    let text = program.text_with("facts-shared", &[core], |own, borrowing| {
+        own.references(false, borrowing)
+    });
+    for (name, _) in &all {
+        for kind in ["unique", "shared"] {
+            let of_one = parameters_of(&text, &format!("{kind}_{name}"));
+            assert_eq!(of_one, UNTOLD, "{kind} {name}");
+            let of_slice = parameters_of(&text, &format!("{kind}_slice_{name}"));
+            assert_eq!(of_slice, format!("{UNTOLD}, i64 noundef"), "{kind} {name}");
+        }
+    }
+    let told = format!("{UNTOLD} noalias dereferenceable(4) align 4");
+    assert_eq!(parameters_of(&text, "uninit_number"), told);
+}
+
+/// The size and the cells of what a parameter points to depend on the arguments of a generic function.
+#[test]
+fn a_reference_in_a_generic_function_is_told_apart_by_its_arguments() {
+    let mut program = Program::new();
+    let hidden = Repr {
+        hides_niche: true,
+        ..Repr::default()
+    };
+    let cell = program.own.ty("Cell", 0, &[], &[vec![ty::u32()]], hidden);
+    let of_any = Function {
+        generics: 1,
+        parameters: vec![ty::non_null()],
+        result: ty::u32(),
+        body: vec![statement::give(constant(ty::u32(), 0))],
+        ..Function::default()
+    };
+    let callee = program.own.function("of_any", of_any);
+    let pointees = Function {
+        generics: 1,
+        parameters: vec![ty::term(0)],
+        result: ty::unit(),
+        ..Function::default()
+    };
+    program.borrowing.push((callee, vec![UNIQUE], pointees));
+    let main = &mut program.main;
+    for argument in [
+        term::of(ty::u64()),
+        term::named(cell, &[]),
+        term::of(ty::u16()),
+    ] {
+        let argument = main.term(argument);
+        let from = place(constant(ty::raw(), 64), ty::non_null(), &[]);
+        let address = main.set(ty::non_null(), rvalue::load(from));
+        let callee = function(callee, &[support::encode::known(argument)]);
+        main.call(ty::u32(), callee, &[address]);
+    }
+    let text = program.text("facts-generic-references");
+    let lines = text.lines();
+    let mut found: Vec<&str> = lines
+        .filter(|line| line.starts_with("define ") && line.contains("app::of_any"))
+        .map(|line| {
+            line.split_once("\"(")
+                .unwrap()
+                .1
+                .split(" %a")
+                .next()
+                .unwrap()
+        })
+        .collect();
+    found.sort_unstable();
+    let told = |size: u64| format!("{UNTOLD} noalias dereferenceable({size}) align {size}");
+    assert_eq!(found, [UNTOLD.to_string(), told(2), told(8)]);
+}
+
+/// Without what is written beside the MIR, or if it is for something else, LLVM is told less. The program is right all the same.
+#[test]
+fn nothing_is_said_without_the_promises_of_the_source() {
+    type Borrowing = [(u64, Vec<u8>, Function)];
+    let program = |change: fn(&mut Program)| {
+        let mut program = Program::new();
+        program.borrow("one", UNIQUE, &scalar(ty::u32()));
+        change(&mut program);
+        program
+    };
+    let same = |own: &Crate, borrowing: &Borrowing| own.references(false, borrowing);
+    let nothing: fn(&mut Program) = |_| {};
+    let told = format!("{UNTOLD} noalias dereferenceable(4) align 4");
+    let text = program(nothing).text_with("facts-promised", &[], same);
+    assert_eq!(parameters_of(&text, "one"), told);
+
+    type Write = fn(&Crate, &Borrowing) -> Vec<u8>;
+    let files: [(&str, Write); 4] = [
+        ("unsafe", |own, borrowing| own.references(true, borrowing)),
+        ("missing", |own, _| own.references(false, &[])),
+        ("other-compiler", |own, borrowing| {
+            let mut other = own.clone();
+            other.compiler = "fedcba9876543210".into();
+            other.references(false, borrowing)
+        }),
+        ("other-items", |own, borrowing| {
+            let mut other = own.clone();
+            other.structure("More", 0, &[], &[]);
+            other.references(false, borrowing)
+        }),
+    ];
+    for (name, write) in files {
+        let text = program(nothing).text_with(&format!("facts-{name}"), &[], write);
+        assert_eq!(parameters_of(&text, "one"), UNTOLD, "{name}");
+    }
+    type Change = fn(&mut Program);
+    let changes: [(&str, Change); 4] = [
+        ("more-passing", |it| it.borrowing[0].1.push(OTHER)),
+        ("more-pointees", |it| {
+            it.borrowing[0].2.parameters.push(ty::u8())
+        }),
+        ("more-generics", |it| it.borrowing[0].2.generics = 1),
+        ("other-function", |it| it.borrowing[0].0 += 1),
+    ];
+    for (name, change) in changes {
+        let text = program(change).text_with(&format!("facts-{name}"), &[], same);
+        assert_eq!(parameters_of(&text, "one"), UNTOLD, "{name}");
+    }
+}
+
+/// No parameter that is written as one reference has two. So the file is wrong if it says so.
+#[test]
+fn nothing_is_said_of_a_parameter_with_two_pointers() {
+    let mut program = Program::new();
+    let two = [vec![ty::non_null(), ty::non_null()]];
+    let two = declared(&mut program.own, "Two", &[], &two, Repr::default());
+    let mut it = two.builder(&[two.ty()], false);
+    it.add(statement::give(constant(ty::u32(), 0)));
+    program.add("two", it);
+    program.note("two", UNIQUE, &scalar(ty::u64()));
+    let text = program.text("facts-two-pointers");
+    assert_eq!(parameters_of(&text, "two"), format!("{UNTOLD}, {UNTOLD}"));
+}
+
+/// The frame of a coroutine is one of its parameters, and has references into itself.
+#[test]
+fn nothing_is_said_of_what_a_coroutine_goes_on_with() {
+    let mut program = Program::new();
+    let mut it = scalar(ty::u64()).builder(&[ty::non_null()], false);
+    let tag = it.variable(ty::u32());
+    it.function.resume = Some((place(copy(0), ty::u32(), &[]), tag, 1));
+    it.add(statement::give(constant(ty::u32(), 0)));
+    program.add("resumed", it);
+    program.note("resumed", UNIQUE, &scalar(ty::u64()));
+    let text = program.text("facts-resumed");
+    assert_eq!(parameters_of(&text, "resumed"), UNTOLD);
 }

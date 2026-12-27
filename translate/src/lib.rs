@@ -15,6 +15,7 @@ mod memory;
 pub mod mir;
 pub mod modules;
 mod names;
+mod references;
 pub mod sha256;
 mod shared;
 mod tables;
@@ -25,6 +26,7 @@ mod types;
 
 use collect::Start;
 pub use emit::INSISTENT_SIZE;
+use file::references::References;
 use file::{Bodies, Version};
 use mir::ItemId;
 use modules::{Module, Split};
@@ -87,7 +89,8 @@ pub struct Sources<'a> {
     pub crate_name: &'a str,
     /// Whether the program has no `main`, and C calls the functions that it exports.
     pub is_library: bool,
-    /// The files of all its crates.
+    /// The files of all its crates. A crate may also have a file with what its functions borrow (`file::references`). LLVM is told
+    /// of that, if the crate has no `unsafe`.
     pub paths: &'a [PathBuf],
     pub variadics: &'a Variadics,
     /// Whether the modules say which functions and lines of the source they are from. It changes nothing else in them.
@@ -331,12 +334,22 @@ fn start_of(program: &Program, sources: Sources, main: ItemId) -> Result<Start, 
     }
 }
 
-/// Reads the files of a program's crates, and gives them in the same order.
+/// What one of the files has.
+enum Found {
+    Bodies(Bodies),
+    References(References),
+}
+
+/// Reads the files of a program's crates, and gives the crates in the same order.
 fn read(paths: &[PathBuf], threads: Threads) -> io::Result<Result<Vec<Bodies>, Vec<String>>> {
     let read = |path: &PathBuf| {
         let bytes = fs::read(path).map_err(|error| format!("{}: {error}", path.display()))?;
-        file::read(&bytes)
-            .map_err(|bad| format!("{}: {}, at byte {}", path.display(), bad.0, bad.1))
+        let found = if file::is_references(&bytes) {
+            file::references::read(&bytes).map(Found::References)
+        } else {
+            file::read(&bytes).map(Found::Bodies)
+        };
+        found.map_err(|bad| format!("{}: {}, at byte {}", path.display(), bad.0, bad.1))
     };
     // The largest come first, so that no thread is left with one when the others are done.
     let size = |path: &PathBuf| fs::metadata(path).map_or(0, |it| it.len());
@@ -349,16 +362,22 @@ fn read(paths: &[PathBuf], threads: Threads) -> io::Result<Result<Vec<Bodies>, V
     let mut all = for_each(threads, paths.len(), read_next)?;
     all.sort_unstable_by_key(|(own, _)| *own);
 
-    let (mut crates, mut problems) = (Vec::new(), Vec::new());
-    for (_, result) in all {
+    let (mut crates, mut own_paths) = (Vec::new(), Vec::new());
+    let (mut references, mut problems) = (Vec::new(), Vec::new());
+    for (own, result) in all {
         match result {
-            Ok(bodies) => crates.push(bodies),
+            Ok(Found::Bodies(bodies)) => {
+                crates.push(bodies);
+                own_paths.push(paths[own].clone());
+            }
+            Ok(Found::References(found)) => references.push(found),
             Err(problem) => problems.push(problem),
         }
     }
     if problems.is_empty() {
-        problems.extend(mismatch(paths, &crates).or_else(|| stale(paths, &crates)));
+        problems.extend(mismatch(&own_paths, &crates).or_else(|| stale(&own_paths, &crates)));
     }
+    references::give(&mut crates, references);
     Ok(if problems.is_empty() {
         Ok(crates)
     } else {

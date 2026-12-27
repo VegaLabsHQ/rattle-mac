@@ -529,6 +529,24 @@ impl Crate {
         out
     }
 
+    /// The file that is written beside the other: whether the crate has `unsafe`, and functions by their ids. Each has a byte for
+    /// how the source has each parameter, and a function that has what those point to as its own parameters.
+    pub fn references(&self, has_unsafe: bool, functions: &[(u64, Vec<u8>, Function)]) -> Vec<u8> {
+        let mut out = format!("rattle {} references\n", self.compiler).into_bytes();
+        let mut start = checksum(&self.items()).to_vec();
+        has_unsafe.put(&mut start);
+        out.extend(with_checksum(start));
+        let mut all = Vec::new();
+        (functions.len() as u32).put(&mut all);
+        for (id, passing, pointees) in functions {
+            all.extend(id.to_le_bytes());
+            all.extend(counted(passing));
+            all.extend(counted(&bytes_of(pointees)));
+        }
+        out.extend(with_checksum(all));
+        out
+    }
+
     /// The file, with no directory.
     pub fn file(&self) -> Vec<u8> {
         self.file_with_directory(&[], &[])

@@ -1,6 +1,6 @@
 //! What LLVM is told of values that it can't see the origin of: those that are loaded, passed and returned.
 //!
-//! A fact here is a promise, and a wrong one changes results silently. So each is something without which the official
+//! A fact is a promise, and a wrong one changes results silently. So each fact of a value is something without which the official
 //! semantics gives the program no meaning. These are its lines, below `logic/semantics` of the official source:
 //!
 //! | Fact | Why it holds |
@@ -13,9 +13,17 @@
 //! | A tag is one of the type's, if every variant has one: `range` | `variant_of_tag` gives nothing for another (`language/src/Layout/Shapes.antt:59-74`), and that is a fault (`denotation/src/Expressions.antt:269-275`) |
 //! | In the variant without a tag, no tag is in the tag's place: `assume` | The tags are numbers of that variant's niche (`language/src/Layout/Rules.antt:242-272`), and those are what no valid value has there (`Layout/Scalars.antt:25-28`). An assignment faults unless the value has the type (`denotation/src/Denotation.antt:167-173`) |
 //!
-//! There is no aliasing model (`README.md:68`). So nothing here says that what two references point to is apart, or that it can
-//! be read: `noalias` and `dereferenceable` have no such line. Neither have `nsw`, `nuw` and `inbounds`, since `offset` wraps
-//! (`README.md:66`).
+//! `offset` wraps (`README.md:66`), so `nsw`, `nuw` and `inbounds` have no such line, and nothing says them.
+//!
+//! There is no aliasing model either (`README.md:68`). So what LLVM is told of the memory behind a reference holds for another
+//! reason, and only for the parameters of functions in crates without `unsafe`. `references.rs` finds those:
+//!
+//! | Fact | Why it holds, by rule 5 in `RULES.md` and the borrow checker |
+//! |---|---|
+//! | While the function runs, what a `&mut T` points to is only used through it: `noalias` | The borrow checker refuses any other use while the reference lives, and it lives as long as the function runs. Unsafe code that calls the function has to keep that too |
+//! | Nobody writes what a `&T` points to: `noalias` and `readonly` | The same, unless `T` has bytes that change behind a `&T`. Those types are left out |
+//! | The memory has room for a `T`, and stays: `dereferenceable` | What is borrowed can't be moved, dropped or freed. A slice may have no elements, so nothing is said of its size |
+//! | The address is one that a `T` can have: `align` | A reference is made of a place that has a `T`. That of an empty slice is aligned as well |
 
 use crate::arith::T;
 use crate::mir::Ty;

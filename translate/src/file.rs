@@ -8,9 +8,11 @@
 //! except in counts.
 
 pub mod program;
+pub mod references;
 pub mod verdict;
 
 use crate::mir::{Bad, Declaration, Function, ItemId, Pack, Reader, Result};
+use references::Borrowing;
 
 /// A function, which may be one of another crate's.
 pub struct Defined {
@@ -56,6 +58,10 @@ pub struct Bodies {
     pub foreign: Vec<String>,
     /// Functions of other crates that this one uses.
     pub linked: Vec<Defined>,
+    /// The checksum of all these items, which only this file has.
+    pub checksum: u64,
+    /// The functions that take references whose promises hold (`src/references.rs`). This file never says it.
+    pub borrowing: Vec<Borrowing>,
 }
 
 const CHECKSUM_BYTES: usize = 8;
@@ -74,7 +80,12 @@ pub fn read(file: &[u8]) -> Result<Bodies> {
     }
 
     let mut r = Reader::new(file);
-    let compiler = header(&mut r)?;
+    let (compiler, kind) = first_line(&mut r)?;
+    if kind != "bodies" {
+        return r.bad(format!(
+            "this is a file of the kind `{kind}`, and not `bodies`"
+        ));
+    }
     let Ok(versions) = usize::try_from(r.fixed_u64()?) else {
         return r.bad("the versions are too long");
     };
@@ -98,6 +109,7 @@ pub fn read(file: &[u8]) -> Result<Bodies> {
         return r.bad("the directory is longer than the file");
     };
     let mut items = checked(&mut r, items, "items")?;
+    let checksum = checksum(items.rest());
     if directory > 0 {
         // Nothing here looks items up in it. A file with a damaged one is still a damaged file.
         let Some(pages) = with_pages.checked_sub(directory) else {
@@ -122,6 +134,8 @@ pub fn read(file: &[u8]) -> Result<Bodies> {
         roots: all.roots,
         foreign: all.foreign,
         linked: all.linked,
+        checksum,
+        borrowing: Vec::new(),
     })
 }
 
@@ -148,21 +162,22 @@ fn read_contents<'a, F, D>(
     })
 }
 
-/// Reads the line `rattle COMPILER bodies`, and gives the compiler.
-fn header(r: &mut Reader) -> Result<String> {
+/// Whether a file is one that `references::read` takes.
+pub fn is_references(file: &[u8]) -> bool {
+    matches!(first_line(&mut Reader::new(file)), Ok((_, kind)) if kind == references::KIND)
+}
+
+/// Reads the line `rattle COMPILER KIND`, and gives the compiler and the kind.
+fn first_line(r: &mut Reader) -> Result<(String, String)> {
     let length = r.rest().iter().position(|byte| *byte == b'\n');
     let line = r.part(length.unwrap_or(0))?.text()?;
     let mut words = line.split(' ').skip(1);
     let (Some(compiler), Some(kind), None) = (words.next(), words.next(), words.next()) else {
         return r.bad("the first line isn't `rattle COMPILER KIND`");
     };
-    if kind != "bodies" {
-        return r.bad(format!(
-            "this is a file of the kind `{kind}`, and not `bodies`"
-        ));
-    }
+    let found = (compiler.to_string(), kind.to_string());
     r.take(1)?;
-    Ok(compiler.to_string())
+    Ok(found)
 }
 
 /// Takes this many bytes, and the checksum of them that follows.

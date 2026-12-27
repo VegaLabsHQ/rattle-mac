@@ -11,7 +11,7 @@ use translate::target::{AARCH64_MACOS, ALL, Target};
 use translate::{Sources, Variadics};
 
 const USAGE: &str = "usage: translate ir [--target NAME] [--threads COUNT] [--keep-frames] [--variadic NAME=COUNT]... [--no-debug-info] [--library] \
-                     CRATE OUTPUT_FOLDER FILE.bodies...\n       \
+                     CRATE OUTPUT_FOLDER FILE.bodies... [FILE.references]...\n       \
                      translate programs [--target NAME] [--threads COUNT] [--keep-frames] OUTPUT_FOLDER PROGRAM...\n       \
                      translate --version\n\n\
                      --target: the platform that the program is for, which is `aarch64-macos` unless it is given\n\
