@@ -142,6 +142,9 @@ test('nothing that runs with a fault writes elsewhere, or takes more than its sh
   const [shared = ''] = spawnSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8' }).stdout.split('\n');
   const [allowed, other] = [`vega-check-${process.pid}`, `vega-other-${process.pid}`].map((name) => join(shared, name));
   assert.equal((await place.climb(rung('app', `touch '${allowed}' && rm '${allowed}' && ! touch '${other}' 2> /dev/null`), fault))?.end, 'pass');
+  // So is `/tmp`, but for the copy that `diff` makes of what is no plain file.
+  const differs = `echo one > "$TMPDIR/one"; /usr/bin/diff /dev/null "$TMPDIR/one" > "$TMPDIR/lines"; test $? = 1 && grep -q '^> one$' "$TMPDIR/lines"`;
+  assert.equal((await place.climb(rung('diff', `${differs} && ! touch '/tmp/vega-other-${process.pid}' 2> /dev/null`), fault))?.end, 'pass');
   // The processes end by themselves soon.
   const greedy = rung('greedy', 'grep -q two translate/a.rs && exit 0; i=0; while [ $i -lt 60 ]; do sleep 5 & i=$((i+1)); done; wait');
   const climbed = await place.climb(greedy, fault);
@@ -204,7 +207,9 @@ test('what fails without a fault too says nothing of it', async () => {
   await assert.rejects(place.climb(rung('never', 'exit 1'), fault), /never doesn't pass without a fault/);
   await assert.rejects(place.climb(rung('fine', 'exit 0'), fault), /never doesn't pass without a fault/);
   place.forgetProblem();
-  await assert.rejects(place.checkRungs([rung('one', 'exit 1'), rung('two', 'exit 0'), rung('three', 'exit 1')]), /^Error: one doesn't pass.*\nthree doesn't pass/);
+  // The second rung passes only if what is wrong with the first one is there already.
+  const [second, third] = [rung('two', `grep -q "^one doesn't pass" '${join(folder, 'problem')}'`), rung('three', 'exit 1')];
+  await assert.rejects(place.checkRungs([rung('one', 'exit 1'), second, third]), /^Error: one doesn't pass.*\nthree doesn't pass/);
   assert.deepEqual(place.checked([rung('one', 'exit 0'), rung('two', 'exit 1')]).map(({ name }) => name), ['two']);
   place.forgetProblem();
   assert.equal((await place.climb(rung('fine', 'exit 0'), fault))?.end, 'pass');

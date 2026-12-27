@@ -184,19 +184,24 @@ export class Place {
 
   /** Keeps all faults from being judged. */
   #stop(problems: readonly string[]): never {
-    const problem = problems.join('\n');
-    writeFileSync(this.#problem, problem);
-    throw new Error(problem);
+    this.#keepProblem(problems);
+    throw new Error(problems.join('\n'));
   }
 
-  /** Runs each rung without a fault that hasn't passed so yet. If one doesn't pass, no fault is judged. That shows here at once, and not
-   * after the days that it may take until a fault gets that far. */
+  #keepProblem(problems: readonly string[]): void {
+    writeFileSync(this.#problem, problems.join('\n'));
+  }
+
+  /** Runs each rung without a fault that hasn't passed so yet. If one doesn't pass, no fault is judged. That shows here, and not after the
+   * days that it may take until a fault gets that far. `problem` has each at once, while the other rungs still run. */
   async checkRungs(rungs: readonly Rung[]): Promise<void> {
     const problems: string[] = [];
     for (const rung of rungs.filter((it) => this.#cleanSeconds(it) === undefined)) {
       const wrong = await this.#climbClean(rung);
       console.log(wrong ?? `${rung.name} passes without a fault, after ${this.#cleanSeconds(rung)} s`);
-      if (wrong !== undefined) problems.push(wrong);
+      if (wrong === undefined) continue;
+      problems.push(wrong);
+      this.#keepProblem(problems);
     }
     if (problems.length > 0) this.#stop(problems);
   }
@@ -232,6 +237,8 @@ export class Place {
       `(allow file-write* (subpath "/dev") (subpath "${this.#folder}") (subpath "${join(homedir(), CRASH_REPORTS)}"))`,
       // The app of `platform/ios` asks macOS for the folder for temporary files, which doesn't look at `TMPDIR`.
       '(allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/vega-check-[0-9]+$"))',
+      // `diff` copies what is no plain file, such as `/dev/null`, to `/tmp` first, and doesn't look at `TMPDIR` either.
+      '(allow file-write* (regex #"^/private/tmp/diff[.][0-9A-Za-z]+$"))',
       // macOS runs a program that has the rights of its owner only outside of a sandbox. This one only reads.
       '(allow process-exec (literal "/bin/ps") (with no-sandbox))',
     ].join('');
