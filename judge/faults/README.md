@@ -8,6 +8,7 @@ node judge/faults/run.ts --background    # 300개를 모두 판정하는 실행�
 node judge/faults/run.ts --status        # 얼마나 끝났는지, 얼마나 남았는지, 지금까지 무엇이 찾았는지
 node judge/faults/run.ts --resume        # 재부팅 등으로 끝난 실행을 이어서 돌린다. 끝난 오류는 다시 돌지 않는다
 node judge/faults/run.ts --read          # 결과. 300개가 모두 끝났고 285개 (95%) 이상을 찾았으면 통과다
+node judge/faults/run.ts --read --of-now # 같은 결과지만, 그 뒤에 번역기나 판정 도구가 바뀌었으면 실패다 (`adoption` 이 쓴다)
 node judge/faults/run.ts --list mask-01  # 오류 하나의 내용과 판정한 기록
 ```
 
@@ -33,7 +34,7 @@ node judge/faults/run.ts --list mask-01  # 오류 하나의 내용과 판정한 
 - 컴파일되지 않는 것과, C 에서 기계어가 그대로인 것은 오류로 세지 않는다.
 - 런타임의 오류는 종류마다 8개까지다. 번역기에 심을 곳이 모자랄 때만 더 넣는다.
 - 메모리와 스레드 수를 제한하는 줄, 테스트, 오류 메시지에는 심지 않는다.
-- `list.json` 에 파일, 줄, 바꾸기 전과 후가 있다. 그 줄이 바뀌면 테스트가 실패한다. 그때 `node judge/faults/plant.ts` 로 목록을 다시 만든다 (약 15분).
+- `list.json` 에 파일, 줄, 바꾸기 전과 후가 있다. 그 줄이 바뀌면 테스트가 실패한다. 그때 `node judge/faults/plant.ts` 로 목록을 다시 만든다 (약 5분).
 
 ## 순서
 

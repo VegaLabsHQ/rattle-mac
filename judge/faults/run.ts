@@ -5,6 +5,8 @@
  *          starts a run of days that judges all of them. It goes on after this has ended
  *        node judge/faults/run.ts --status|--read|--resume
  *          says how far the last run is, gives its result, or starts it again after something has ended it
+ *        node judge/faults/run.ts --read --of-now
+ *          does the same, but the run must have judged what is here now
  *        node judge/faults/run.ts --list ID
  *          shows a fault, and what the last run knows of it
  * All of them judge a copy of the commit that is here now, in a folder of `~/.cache/vega/faults/`. The last line of the output of `--count`
@@ -16,6 +18,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { runText } from '../../chain/lib/run.ts';
 import { type Background, backgroundOf, newestBackground, prepareBackground, recordOf, runInFolder, runnerOf, startBackground } from '../lib/background.ts';
+import { readItems } from '../lib/items.ts';
 import { readObject } from '../lib/json.ts';
 import { endedBatches, runBatches, whyPaused } from '../lib/machine.ts';
 import { keepTools } from '../mir/lib/tools.ts';
@@ -26,7 +29,7 @@ import { ladder, rungsFor } from './ladder.ts';
 import { checkClimb, type Climb, Place } from './place.ts';
 import { type Fault, KINDS, readFaults } from './plant.ts';
 
-const USAGE = 'usage: node judge/faults/run.ts --count COUNT | --background | --status | --read | --resume | --list ID';
+const USAGE = 'usage: node judge/faults/run.ts --count COUNT | --background | --status | --read [--of-now] | --resume | --list ID';
 
 /** The name of the folder below `~/.cache/vega` that has the runs. */
 const KIND = 'faults';
@@ -177,6 +180,11 @@ function runOfNow(): Background {
   return backgroundOf(KIND, commitOfNow()) ?? prepareBackground(KIND, REPOSITORY, ['judge/faults/run.ts']);
 }
 
+/** Gives the files that are no longer what they were in a commit, of those that decide what is found. */
+export function changedSince(commit: string, inputs: readonly string[], repository: string = REPOSITORY): string[] {
+  return runText('git', ['-C', repository, 'diff', '--name-only', commit, '--', ...inputs, ':!*.md']).split('\n').filter((file) => file !== '');
+}
+
 /** Judges the first faults in the copy of this commit, and waits for the end. */
 async function judgeFirst(count: number): Promise<void> {
   const { folder } = runOfNow();
@@ -191,7 +199,7 @@ async function judgeFirst(count: number): Promise<void> {
 async function main(): Promise<void> {
   const flag = { type: 'boolean', default: false } as const;
   const text = { type: 'string' } as const;
-  const { values } = parseArgs({ options: { count: text, background: flag, status: flag, read: flag, resume: flag, list: text, fault: text, record: text, build: flag, check: flag } });
+  const { values } = parseArgs({ options: { count: text, background: flag, status: flag, read: flag, resume: flag, 'of-now': flag, list: text, fault: text, record: text, build: flag, check: flag } });
   const all = readFaults();
   const count = Number(values.count ?? all.length);
   if (!Number.isInteger(count) || count < 1 || count > all.length) throw new Error(USAGE);
@@ -223,10 +231,14 @@ async function main(): Promise<void> {
   } else if (values.resume) await startBackground(newestBackground(KIND));
   else if (values.status) console.log(describeRun(newestBackground(KIND), all).join('\n'));
   else if (values.read) {
-    const { folder } = newestBackground(KIND);
+    // Another run may have started since that of this commit.
+    const { folder, commit } = backgroundOf(KIND, commitOfNow()) ?? newestBackground(KIND);
     const planted = readFaults(join(folder, 'tree/judge/faults/list.json'));
     console.log(describeResults(readResults(folder, planted), planted).join('\n'));
-    giveOutcome(resultOf(folder, planted));
+    const { inputs } = readItems(REPOSITORY).find(({ id }) => id === KIND) ?? { inputs: [] };
+    const changed = changedSince(commit, inputs);
+    console.log(`\nThis is of the commit ${commit}. Since then ${changed.length} files have changed that may matter`);
+    giveOutcome(values['of-now'] && changed.length > 0 ? { result: 'fail', reason: `the last run judged the commit ${commit}, and ${changed.length} files have changed since, such as ${changed[0]}. Start another: node judge/faults/run.ts --background`, counts: {} } : resultOf(folder, planted));
   } else if (values.list !== undefined) {
     const { folder } = newestBackground(KIND);
     const [fault, file] = [all.find(({ id }) => id === values.list), fileFor(folder, values.list)];

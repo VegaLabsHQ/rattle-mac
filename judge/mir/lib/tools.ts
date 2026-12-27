@@ -166,16 +166,26 @@ export async function keepTools(): Promise<void> {
   writeFileSync(KEPT, hashOf(['runtime/']));
 }
 
+/** What has to be made anew: all tools, only the runtime that programs get, or nothing. `kept` and `made` are the hashes that are written down
+ * beside the tools, and the others are those of now. */
+export function whatIsOld(kept: string | undefined, made: string | undefined, runtime: string, all: string): 'all' | 'runtime' | 'nothing' {
+  if (kept !== undefined) return kept === runtime ? 'nothing' : 'runtime';
+  return made === all ? 'nothing' : 'all';
+}
+
+function readIfThere(file: string): string | undefined {
+  return existsSync(file) ? readFileSync(file, 'utf8') : undefined;
+}
+
 /** Gives all tools, and builds those that aren't there or that are made of something else than what is here now. */
 export async function ensureTools(): Promise<Tools> {
   const [done, key] = [join(TOOLS, 'key'), hashOf(INPUTS)];
-  if (existsSync(KEPT)) {
-    const own = hashOf(['runtime/']);
-    if (readFileSync(KEPT, 'utf8') !== own) {
-      compileRuntimeNow(join(TOOLS, 'runtime'));
-      writeFileSync(KEPT, own);
-    }
-  } else if (!existsSync(done) || readFileSync(done, 'utf8') !== key) {
+  const own = hashOf(['runtime/']);
+  const old = whatIsOld(readIfThere(KEPT), readIfThere(done), own, key);
+  if (old === 'runtime') {
+    compileRuntimeNow(join(TOOLS, 'runtime'));
+    writeFileSync(KEPT, own);
+  } else if (old === 'all') {
     rmSync(TOOLS, { recursive: true, force: true });
     for (const folder of ['crates', 'runtime']) mkdirSync(join(TOOLS, folder), { recursive: true });
     await buildTools();

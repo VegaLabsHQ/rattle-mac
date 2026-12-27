@@ -14,6 +14,7 @@ import { describeLong, readLong } from '../mir/lib/long.ts';
 import { FAULTS, withFault } from '../mir/lib/planted.ts';
 import { differenceOf, problemOf, readRuns } from '../mir/lib/programs.ts';
 import { countSeeds, describeRange, knownSeeds, parseSeeds, splitRanges } from '../mir/lib/seeds.ts';
+import { whatIsOld } from '../mir/lib/tools.ts';
 
 const work = mkdtempSync(join(tmpdir(), 'vega-mir-test-'));
 after(() => rmSync(work, { recursive: true }));
@@ -161,4 +162,13 @@ test('a long run says what is wrong, how much is left and until when that takes'
   ]);
   const done = describeLong(longRun('done', { '1..8': [], '9..10': [] }), new Date());
   assert.deepEqual(done.slice(2), ['10 of 10 programs are done, in 2.5 hours of processor time. 0 are left']);
+});
+
+test('tools that are kept stay whatever the translator is, and get the runtime of now', () => {
+  assert.equal(whatIsOld(undefined, undefined, 'runtime', 'all'), 'all');
+  assert.equal(whatIsOld(undefined, 'older', 'runtime', 'all'), 'all');
+  assert.equal(whatIsOld(undefined, 'all', 'runtime', 'all'), 'nothing');
+  // `judge/faults` plants a fault, and what judges must not have it. What is judged must.
+  assert.equal(whatIsOld('runtime', 'older', 'runtime', 'all'), 'nothing');
+  assert.equal(whatIsOld('older', 'all', 'runtime', 'all'), 'runtime');
 });

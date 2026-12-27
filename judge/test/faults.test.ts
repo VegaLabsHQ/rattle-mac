@@ -3,13 +3,13 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { writeAll } from '../../chain/test/lib/files.ts';
 import { fileOf, ladder, type Rung, rungsFor } from '../faults/ladder.ts';
 import { findReason, Place } from '../faults/place.ts';
 import { type Edit, type Fault, findPlaces, KINDS, mask, OF_EACH, placesOf, readFaults, sourceFiles, withEdit } from '../faults/plant.ts';
-import { describeResults, finder, type Judged, readResults, resultOf } from '../faults/run.ts';
+import { changedSince, describeResults, finder, type Judged, readResults, resultOf } from '../faults/run.ts';
 import { REPOSITORY } from '../lib/steps.ts';
 import { git } from './lib/fakes.ts';
 
@@ -92,7 +92,7 @@ test('what a test or a program says of its failure is found in its output', () =
 });
 
 /** A run with a small repository, whose rungs are programs of the shell. */
-function fakePlace(name: string): { readonly place: Place; readonly folder: string; readonly fault: Edit } {
+function fakePlace(name: string, least?: number): { readonly place: Place; readonly folder: string; readonly fault: Edit } {
   const [folder, repository] = [join(work, name), join(work, name, 'tree')];
   writeAll(repository, {
     'translate/a.rs': 'one\ntwo\n',
@@ -102,7 +102,7 @@ function fakePlace(name: string): { readonly place: Place; readonly folder: stri
     'judge/faults/run.ts': `import { mkdirSync, writeFileSync } from 'node:fs'; mkdirSync('build'); writeFileSync('build/tool', 'clean');`,
   });
   for (const words of [['init', '--quiet'], ['add', '--all'], ['commit', '--quiet', '--message', 'One']]) git(repository, ...words);
-  return { place: new Place(folder, ['100', '40', '1024', '1024']), folder, fault: { file: 'translate/a.rs', line: 2, before: 'two', after: 'too' } };
+  return { place: new Place(folder, ['100', '40', '1024', '1024'], least), folder, fault: { file: 'translate/a.rs', line: 2, before: 'two', after: 'too' } };
 }
 
 function rung(name: string, script: string, isCertain = true): Rung {
@@ -144,6 +144,41 @@ test('nothing that runs with a fault writes elsewhere, or takes more than its sh
   assert.equal(climbed?.end, 'limit');
   assert.match(climbed?.what ?? '', /^guard: ended for its processes/);
   assert.notEqual(spawnSync('/usr/bin/pgrep', ['-f', folder]).status, 0);
+});
+
+test('a rung that never ends has found a fault, but one that is slow without it too has not', async () => {
+  const { place, folder, fault } = fakePlace('slow', 1);
+  await place.prepare();
+  place.plant(fault);
+  const stuck = await place.climb(rung('stuck', 'grep -q two translate/a.rs || sleep 60'), fault);
+  assert.deepEqual([stuck?.end, stuck?.what], ['limit', 'it took longer than 1 s']);
+  // As if others had begun to use the computer after the run without a fault.
+  const counter = join(folder, 'counter');
+  assert.equal(await place.climb(rung('slow', `if test -e '${counter}'; then sleep 4; fi; touch '${counter}'`), fault), undefined);
+  assert.notEqual(spawnSync('/usr/bin/pgrep', ['-f', folder]).status, 0);
+});
+
+test('a rung leaves the temporary files of whoever runs it', async () => {
+  const { place, folder, fault } = fakePlace('temporary');
+  await place.prepare();
+  place.plant(fault);
+  // `judge/lib/background.ts` and `run.ts` have theirs here.
+  const own = ['tmp', 'tmp-run'].map((name) => join(folder, name, 'own'));
+  for (const file of own) writeAll(dirname(file), { own: 'one' });
+  await place.climb(rung('fine', 'exit 0'), fault);
+  assert.deepEqual(own.filter((file) => !existsSync(file)), []);
+});
+
+test('a run judges another commit once something that matters has changed', () => {
+  const repository = join(work, 'changed');
+  writeAll(repository, { 'translate/a.rs': 'one\n', 'translate/README.md': 'one\n', 'docs/a.txt': 'one\n' });
+  for (const words of [['init', '--quiet'], ['add', '--all'], ['commit', '--quiet', '--message', 'One']]) git(repository, ...words);
+  const changed = (): string[] => changedSince('HEAD', ['translate/'], repository);
+  assert.deepEqual(changed(), []);
+  writeAll(repository, { 'translate/README.md': 'two\n', 'docs/a.txt': 'two\n' });
+  assert.deepEqual(changed(), []);
+  writeAll(repository, { 'translate/a.rs': 'two\n' });
+  assert.deepEqual(changed(), ['translate/a.rs']);
 });
 
 test('what fails without a fault too says nothing of it', async () => {

@@ -69,9 +69,10 @@ export class Place {
   /** Why no fault can be judged, if something fails without one */
   readonly #problem: string;
   readonly #most: readonly string[];
+  readonly #least: number;
 
-  /** Another limit than `MOST` is for tests. */
-  constructor(folder: string, most: readonly string[] = MOST) {
+  /** Other limits than `MOST` and `LEAST_SECONDS` are for tests. */
+  constructor(folder: string, most: readonly string[] = MOST, least: number = LEAST_SECONDS) {
     this.#folder = folder;
     this.#tree = join(folder, 'tree');
     this.#home = join(folder, 'home');
@@ -79,6 +80,7 @@ export class Place {
     this.#outputs = join(folder, 'output');
     this.#problem = join(folder, 'problem');
     this.#most = most;
+    this.#least = least;
   }
 
   /** What keeps all faults from being judged, or nothing. */
@@ -121,9 +123,11 @@ export class Place {
       this.plant(fault);
     }
     const seconds = this.#cleanSeconds(rung) ?? 0;
-    const climbed = await this.#climb(rung, Math.max(LEAST_SECONDS, seconds * TIMES_AS_LONG));
+    const limit = Math.max(this.#least, seconds * TIMES_AS_LONG);
+    const climbed = await this.#climb(rung, limit);
     if (climbed.end === 'pass' || (climbed.end === 'wrong' && rung.isCertain)) return climbed;
-    const isRight = await this.#passesNow(rung, fault);
+    // What has only waited for others would take too long without the fault too.
+    const isRight = await this.#passesNow(rung, fault, climbed.end === 'limit' ? limit : MOST_CLEAN);
     return isRight ? climbed : undefined;
   }
 
@@ -202,13 +206,13 @@ export class Place {
     return rungs.filter((rung) => this.#cleanSeconds(rung) !== undefined);
   }
 
-  async #passesNow(rung: Rung, fault: Edit): Promise<boolean> {
+  async #passesNow(rung: Rung, fault: Edit, seconds: number): Promise<boolean> {
     const [output, kept] = ['out', 'found'].map((ending) => fileOf(this.#outputs, rung, ending));
     if (output === undefined || kept === undefined) throw new Error('unreachable');
     copyFileSync(output, kept);
     this.#restoreSources();
     this.#restoreBuild();
-    const { end, what } = await this.#climb(rung, MOST_CLEAN);
+    const { end, what } = await this.#climb(rung, seconds);
     if (end !== 'pass') console.log(`${rung.name} doesn't pass without the fault now either: ${what}`);
     this.plant(fault);
     return end === 'pass';
@@ -216,7 +220,8 @@ export class Place {
 
   /** Runs a rung on what is there now. */
   async #climb(rung: Rung, seconds: number): Promise<Climb> {
-    const temporary = join(this.#folder, 'tmp');
+    // Whoever runs this has files in the other folder for temporary ones.
+    const temporary = join(this.#folder, 'tmp-rung');
     rmSync(temporary, { recursive: true, force: true });
     mkdirSync(temporary);
     const [output, errors] = [fileOf(this.#outputs, rung, 'out'), fileOf(this.#outputs, rung, 'err')];
