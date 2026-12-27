@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "judge/llvm-known/256358.ll",
+  "rootCause": "When clang selects instructions for ((byte or u16 as 64 bits) + C1) & M compared with C2, performCONDCombine keeps only the low 32 bits of M, so a mask like 0xffffffff000000ff counts as 0xff, so the and is left out where 0xff would change nothing, so the comparison is of a number whose bits 8 to 31 are still set. LLVM 23.1.1 and its main branch do the same (llvm/llvm-project#256358). The mask is often known only after functions are inlined, so no rule of the translator avoids this in all code",
+  "class": "llvm-wrong-code",
+  "component": "judge/llvm-known/256358.ll",
+  "foundBy": "llvm-known",
+  "fix": null,
+  "test": null,
+  "severity": 1,
+  "state": "open"
+}

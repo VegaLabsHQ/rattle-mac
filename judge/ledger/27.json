@@ -1,0 +1,12 @@
+{
+  "seed": null,
+  "program": "judge/llvm-known/255168.ll",
+  "rootCause": "The translator wrote extractelement with a number that isn't known, and LLVM's ReconstructShuffleWithRuntimeMask makes one table lookup of 8 or 16 of those without a look at the type of the vector that they read, so lanes of 2 bytes, or a vector of another length, gave wrong lanes",
+  "class": "llvm-wrong-code",
+  "component": "translate/src/body/vectors.rs",
+  "foundBy": "llvm-known",
+  "fix": null,
+  "test": "translate/tests/support/cases.rs::lanes_at_variable_places",
+  "severity": 1,
+  "state": "closed"
+}

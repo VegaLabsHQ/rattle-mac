@@ -1,0 +1,1160 @@
+{
+  "read": "2026-12-27",
+  "issues": [
+    {
+      "source": "llvm/llvm-project#29472",
+      "leftOut": "The complaint is about barriers that legacy __sync_* builtins should emit beyond the C++11 model. The LLVM IR atomics are lowered as LangRef requires, and a missing barrier cannot be shown deterministically."
+    },
+    {
+      "source": "llvm/llvm-project#40926",
+      "leftOut": "Only Windows/AArch64 SEH unwinding through a jump table is broken (COFF section placement); it cannot be shown on macOS."
+    },
+    {
+      "source": "llvm/llvm-project#46064",
+      "program": "46064",
+      "component": "InstCombine",
+      "what": "An unused relaxed atomicrmw xchg is turned into an atomic store, so an acquire fence no longer synchronizes and both threads can read 0.",
+      "answer": "The C++11 memory model argument in the report, matching LangRef monotonic and fence rules: the outcome foo==0 and bar==0 is forbidden, so the count is 0.",
+      "isInterpreted": false,
+      "expected": "forbidden 0\n"
+    },
+    {
+      "source": "llvm/llvm-project#47410",
+      "program": "47410",
+      "component": "AArch64 backend (redundant copy removal)",
+      "what": "A register copy that also zero-extends is erased, so the i64 value 4294958379 keeps a wrong upper half (prints -8917). Reported fixed since LLVM 12.",
+      "answer": "LangRef evaluation of lshr/shl/trunc/ashr/zext on the global's bytes, matching the report's -O0 output 4294958379.",
+      "isInterpreted": true,
+      "expected": "sink 4294958379\nd 0 -8917\nc 4294958379\nsink 5\nd 0 5\nc 5\n"
+    },
+    {
+      "source": "llvm/llvm-project#48701",
+      "program": "48701",
+      "component": "FastISel",
+      "what": "sext i32 to i64 of a signext argument emits no instruction, so after a spill and reload the upper 32 bits are wrong.",
+      "answer": "LangRef sext of -1, -2147483648 and 5, and the signed comparison with 0.",
+      "isInterpreted": true,
+      "expected": "-1 1\n-2147483648 1\n5 0\n"
+    },
+    {
+      "source": "llvm/llvm-project#52712",
+      "program": "52712",
+      "component": "AArch64 backend (getInstSizeInBytes, AArch64CompressJumpTables)",
+      "what": "XRay sleds are counted as 4 bytes instead of 32, so compressed jump table entries can be too small: assembly fails or the switch jumps to the wrong place.",
+      "answer": "Each switch case tail-calls a function that returns 100*x+k, and the default returns -1.",
+      "isInterpreted": true,
+      "expected": "0 700\n1 701\n2 702\n3 703\n4 704\n5 705\n6 706\n7 707\n8 708\n9 709\n10 710\n11 711\n12 712\n13 713\n14 714\n15 715\n16 716\n17 717\n18 718\n19 719\n20 720\n21 721\n22 722\n23 723\n24 724\n25 725\n26 726\n27 727\n28 728\n29 729\n30 730\n31 731\n32 732\n33 733\n34 734\n35 735\n36 736\n37 737\n38 738\n39 739\n40 740\n41 741\n42 742\n43 743\n44 744\n45 745\n46 746\n47 747\n48 -1\n"
+    },
+    {
+      "source": "llvm/llvm-project#54079",
+      "program": "54079",
+      "component": "GlobalISel",
+      "what": "At -O0 a variadic win64cc function does not save its argument registers, so va_arg reads later or garbage values instead of 0..15.",
+      "answer": "LangRef va_start/va_arg semantics (the 16 passed values in order), matching the report's correct -O1 behaviour.",
+      "isInterpreted": false,
+      "expected": "0\n1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13\n14\n15\n"
+    },
+    {
+      "source": "llvm/llvm-project#54601",
+      "program": "54601",
+      "component": "SelectionDAG",
+      "what": "A clamp of fptosi(x*32768) to the i16 range becomes fcvtzs plus xtn, which loses the saturation.",
+      "answer": "Hand evaluation of fmul, fptosi, smax, smin and trunc on each lane.",
+      "isInterpreted": true,
+      "expected": "16384 32767 -32768 -8192\n32767 -32768 32767 0\n"
+    },
+    {
+      "source": "llvm/llvm-project#55003",
+      "program": "55003",
+      "component": "GlobalISel",
+      "what": "fshl with an undef shift amount yields a value that no shift amount could give (4 for x=0, y=4). main freezes the result and prints whether it is 0, 1 or 2.",
+      "answer": "LangRef fshl: for x=0, y=4 the possible results over all shift amounts are 0, 1 and 2.",
+      "isInterpreted": true,
+      "expected": "1\n0\n4294967295\n"
+    },
+    {
+      "source": "llvm/llvm-project#55178",
+      "program": "55178",
+      "component": "SelectionDAG",
+      "what": "icmp slt undef, (shl i8 -113, 7) must be false because nothing is below -128, but the backend compares a register with its own sign extension and returns true.",
+      "answer": "LangRef: whatever value undef takes, it is not signed-less-than -128, as the report states; only %X == 7 is called.",
+      "isInterpreted": true,
+      "expected": "0\n"
+    },
+    {
+      "source": "llvm/llvm-project#55197",
+      "leftOut": "The report shows only inefficient code, not a wrong result, and it needs SVE with fixed-length vector options, which Apple M-series does not have."
+    },
+    {
+      "source": "llvm/llvm-project#55253",
+      "program": "55253",
+      "component": "SelectionDAG",
+      "what": "llvm.usub.sat.i128 reads the carry flag with inverted polarity, so saturated and unsaturated results are swapped.",
+      "answer": "LangRef definition of llvm.usub.sat.",
+      "isInterpreted": true,
+      "expected": "0 0\n0 2\n0 18446744073709551615\n0 0\n"
+    },
+    {
+      "source": "llvm/llvm-project#55271",
+      "program": "55271",
+      "component": "SelectionDAG",
+      "what": "urem-by-constant and abs expansion of undef without freeze lets the function return any i32 instead of a value the operation can produce. Reported fixed.",
+      "answer": "LangRef: urem by 3 is below 3 and abs(x, false) is non-negative or INT_MIN, so only these properties are printed.",
+      "isInterpreted": true,
+      "expected": "1\n1\n1\n1\n"
+    },
+    {
+      "source": "llvm/llvm-project#55281",
+      "leftOut": "The lost chain is in the lowering of fixed-length loads to SVE masked loads, a path taken only with SVE vector-length options."
+    },
+    {
+      "source": "llvm/llvm-project#55296",
+      "program": "55296",
+      "component": "SelectionDAG (type legalizer, PromoteIntRes_FunnelShift)",
+      "what": "The i7 funnel shift amount is promoted with unknown high bits, so f(8,0,39) gives 8 instead of 0.",
+      "answer": "LangRef fshl: the 14-bit concatenation is shifted by the amount modulo 7 and the top 7 bits are taken.",
+      "isInterpreted": true,
+      "expected": "0\n3\n13\n5\n"
+    },
+    {
+      "source": "llvm/llvm-project#55438",
+      "leftOut": "The report is no defect: the reporter misread SVE FMAD operand order and the issue was closed as not a miscompile. It is also SVE only."
+    },
+    {
+      "source": "llvm/llvm-project#55627",
+      "program": "55627",
+      "component": "SelectionDAG",
+      "what": "A non-canonical i8 add followed by an unsigned icmp of constants yields false instead of true.",
+      "answer": "LangRef: 0 + 159 = 159 and 243 ugt 159 is true, as the report says.",
+      "isInterpreted": true,
+      "expected": "1\n"
+    },
+    {
+      "source": "llvm/llvm-project#55833",
+      "program": "55833",
+      "component": "SelectionDAG",
+      "what": "AArch64 instruction selection emits a single sbfx and drops the zero extension, so the high 32 bits of the i64 result are all ones instead of zero.",
+      "answer": "Hand evaluation of lshr, shl, trunc, ashr and zext, matching the report's alive2 value.",
+      "isInterpreted": true,
+      "expected": "ffff8000\n1234\nffffffff\n5678\n"
+    },
+    {
+      "source": "llvm/llvm-project#56182",
+      "leftOut": "Windows only: the stack realignment is missing only on the __chkstk stack probe path of Windows frame lowering."
+    },
+    {
+      "source": "llvm/llvm-project#56664",
+      "program": "56664",
+      "component": "GlobalISel",
+      "what": "Funnel shifts and rotates of odd widths (i9, i33) use the wrong rotate amount.",
+      "answer": "LangRef fshr (amount taken modulo the bit width) computed by hand; matches the report's 134.",
+      "isInterpreted": true,
+      "expected": "134\n50\n2147483648\n1\n"
+    },
+    {
+      "source": "llvm/llvm-project#56733",
+      "leftOut": "Not an LLVM defect: GlobalISel relies on the AArch64 ABI rule that the caller zero-extends an i1 argument to 8 bits, and the reporter accepted this."
+    },
+    {
+      "source": "llvm/llvm-project#57181",
+      "program": "57181",
+      "component": "GlobalISel",
+      "what": "A caller zero-extends an i1 signext argument while the callee assumes sign extension, so true arrives as 1 instead of -1. The report's original callee alone is compiled correctly.",
+      "answer": "LangRef signext and the maintainers' agreement in the thread (sign-extend to 32 bits as SelectionDAG does): sext true is -1 and b - zext(a) with a true and b 0 is -1.",
+      "isInterpreted": true,
+      "expected": "-1\n0\n99\n-1\n-1\n0\n"
+    },
+    {
+      "source": "llvm/llvm-project#57256",
+      "program": "57256",
+      "component": "GlobalISel",
+      "what": "fshl(1, 2, undef) is folded to an arbitrary register value instead of one of the results some shift amount allows.",
+      "answer": "LangRef fshl and the report's permitted set; main prints only whether the frozen result is in that set.",
+      "isInterpreted": true,
+      "expected": "1\n"
+    },
+    {
+      "source": "llvm/llvm-project#58072",
+      "leftOut": "It needs ShadowCallStack instrumentation with PAC-RET and -march=armv8.3a on aarch64-linux, which is sanitizer instrumentation beyond the default target."
+    },
+    {
+      "source": "llvm/llvm-project#58109",
+      "program": "58109",
+      "component": "AArch64 backend (DAG combine on add/and/subs)",
+      "what": "The i8 mask before the subs made for usub.sat is removed, so high bits leak into the zero-extended result.",
+      "answer": "LangRef wrapping i8 add, usub.sat and zext; for -127 the result is 0x81, as the report says the upper bits must be zero.",
+      "isInterpreted": true,
+      "expected": "129\n0\n0\n5\n127\n"
+    },
+    {
+      "source": "llvm/llvm-project#58321",
+      "program": "58321",
+      "component": "SelectionDAG",
+      "what": "A frozen poison is lost in MachineIR, so the two uses may read different registers and f returns a value that is not y*(y>>3) for any y.",
+      "answer": "LangRef freeze: all uses see one arbitrary y, so main only prints whether some y satisfies y*(y>>3) == result.",
+      "isInterpreted": true,
+      "expected": "1\n1\n1\n"
+    },
+    {
+      "source": "llvm/llvm-project#58385",
+      "leftOut": "The text has no reproducer that reaches the defect: the full IR is only in a zip and gist attachment, and the reporter says the inline reduced IR does not trigger the bad linker relaxation."
+    },
+    {
+      "source": "llvm/llvm-project#58431",
+      "program": "58431",
+      "component": "GlobalISel",
+      "what": "urem is done on the full 64-bit register instead of the zero-extended low 32 bits (0 instead of 4 for the report's input).",
+      "answer": "Hand computation of (x mod 2^32) urem 10, matching the report.",
+      "isInterpreted": true,
+      "expected": "4\n7\n7\n"
+    },
+    {
+      "source": "llvm/llvm-project#59357",
+      "leftOut": "The wrong predicate width in the fixed-length sdiv/srem lowering exists only with SVE and vscale_range, which Apple M-series does not have."
+    },
+    {
+      "source": "llvm/llvm-project#59463",
+      "leftOut": "Unaligned STG instructions appear only with MemTag sanitizer instrumentation on an MTE target."
+    },
+    {
+      "source": "llvm/llvm-project#59902",
+      "program": "59902",
+      "component": "SelectionDAG",
+      "what": "smax.i64 of a constant select compiles to a gt comparison of a value with itself, returning 0 instead of 1.",
+      "answer": "LangRef: the select gives 9006649496829950, smax of equal values is that value, so eq is true.",
+      "isInterpreted": true,
+      "expected": "1\n"
+    },
+    {
+      "source": "llvm/llvm-project#60369",
+      "leftOut": "The function's result is poison (lshr i63 by 2^63-1), and only the textual assembly is unparsable; the object encoding disassembles as a valid instruction. A running program has nothing to show."
+    },
+    {
+      "source": "llvm/llvm-project#60391",
+      "leftOut": "The report requires big-endian AArch64 (aarch64_be) and passes at every other setting; it cannot occur on little-endian arm64-apple-macosx."
+    },
+    {
+      "source": "llvm/llvm-project#60429",
+      "program": "60429",
+      "component": "SelectionDAG",
+      "what": "freeze poison becomes IMPLICIT_DEF, so two uses of the frozen value can differ and fshr or urem produces an impossible result. Still open.",
+      "answer": "LangRef: freeze gives one fixed value, so the result must be one of the 32 funnel shifts (nonzero for x=1079001153) and the urem result must be below the divisor.",
+      "isInterpreted": true,
+      "expected": "1\n1\n1\n1\n"
+    },
+    {
+      "source": "llvm/llvm-project#61008",
+      "program": "61008",
+      "component": "GlobalISel",
+      "what": "A chain of i1 shifts, extensions and truncations that is zero for a false argument returns 255.",
+      "answer": "LangRef by hand: with %0 false every value in the chain is 0 (true would make the shl poison, so it is not called).",
+      "isInterpreted": true,
+      "expected": "0\n"
+    },
+    {
+      "source": "llvm/llvm-project#61983",
+      "leftOut": "It is a UBSan instrumentation report on a shift inside the bf16 intrinsic header code, and needs +bf16 and the clang front end."
+    },
+    {
+      "source": "llvm/llvm-project#63532",
+      "leftOut": "No defect is shown: the assembly called incorrect (cmp, sbcs, cset lo, sub) is a right borrow chain, and a commenter notes the testcase does not fail at runtime."
+    },
+    {
+      "source": "llvm/llvm-project#64309",
+      "leftOut": "Needs memtag-stack sanitizer instrumentation and the MTE feature, which apple-m1 does not have."
+    },
+    {
+      "source": "llvm/llvm-project#64380",
+      "leftOut": "A backport request with no reproducer; it concerns return address signing during C++ unwinding, which plain arm64-apple-macosx code does not use."
+    },
+    {
+      "source": "llvm/llvm-project#64419",
+      "leftOut": "The wrong result comes from predicated SVE code (-mcpu=neoverse-v1 -march=armv8+sve); apple-m1 has no SVE."
+    },
+    {
+      "source": "llvm/llvm-project#64479",
+      "program": "64479",
+      "component": "SelectionDAG",
+      "what": "llvm.aarch64.neon.fmaxnm of constant signed zeros is folded as ISD::FMAXNUM, giving -0.0 where the instruction gives +0.0.",
+      "answer": "AArch64 FMAXNM treats +0.0 as greater than -0.0, and the report's -O0 output is all positive zeros.",
+      "isInterpreted": false,
+      "expected": "00000000 00000000 00000000 00000000\n"
+    },
+    {
+      "source": "llvm/llvm-project#64517",
+      "leftOut": "Reported for arm64be only: the register order of the ldp for a volatile i128 load is wrong on big endian, so a little-endian Mac does not show it."
+    },
+    {
+      "source": "llvm/llvm-project#64696",
+      "program": "64696",
+      "component": "SelectionDAG (AArch64 getTgtMemIntrinsic memory operand, post-RA scheduler)",
+      "what": "The st2lane memory operand is 16 bytes on a 2 byte alloca, so a load of the alloca is scheduled before the store.",
+      "answer": "Semantics of st2lane: it stores lane 6 of both vectors, so both bytes read back equal and the function returns 0.",
+      "isInterpreted": false,
+      "expected": "0\n0\n"
+    },
+    {
+      "source": "llvm/llvm-project#65884",
+      "leftOut": "The defect is in big-endian NEON lane ordering (shuffle reconstruction on aarch64_be); little-endian code is correct."
+    },
+    {
+      "source": "llvm/llvm-project#66338",
+      "leftOut": "It needs MTE (+mte, llvm.aarch64.settag); apple-m1 has no MTE, so the stg instructions cannot run."
+    },
+    {
+      "source": "llvm/llvm-project#66370",
+      "leftOut": "It needs an SVE scalable vector argument passed in memory; apple-m1 has no SVE."
+    },
+    {
+      "source": "llvm/llvm-project#67654",
+      "leftOut": "Inline asm writing FPSR has no declared dependency on the NEON intrinsic, so the reordering is allowed. It is not an LLVM IR defect."
+    },
+    {
+      "source": "llvm/llvm-project#68338",
+      "leftOut": "Not an LLVM defect: _Float16 is by definition not promoted to double in variadic calls, and the reporter concluded that only a format warning is missing."
+    },
+    {
+      "source": "llvm/llvm-project#70207",
+      "program": "70207",
+      "component": "GlobalISel",
+      "what": "The tail call eligibility check modifies argument flags, so i128 arguments of a tail-marked call are passed wrongly.",
+      "answer": "LangRef: the callee receives exactly the values passed.",
+      "isInterpreted": true,
+      "expected": "0 0 0 0 0 1 2 3 4\n0 0 0 0 0 18446744073709551615 18446744073709551615 5 0\n"
+    },
+    {
+      "source": "llvm/llvm-project#70577",
+      "program": "70577",
+      "component": "AArch64FrameLowering",
+      "what": "A ghccc function gets no prologue, so a non-tail call inside it loses x30 and the function loops forever.",
+      "answer": "IR semantics of a call and return, and the report's expected output.",
+      "isInterpreted": true,
+      "expected": "test\nafter 1\ntest\nafter 2\n",
+      "wrong": {
+        "apple": [
+          "O1",
+          "O2",
+          "O3"
+        ],
+        "llvm": [
+          "O1",
+          "O2",
+          "O3"
+        ]
+      },
+      "reach": {
+        "unreachable": "The translator never writes ghccc"
+      }
+    },
+    {
+      "source": "llvm/llvm-project#71440",
+      "program": "71440",
+      "component": "GlobalISel",
+      "what": "The pre-legalizer combiner turns udiv i2 1, -1 (that is 1/3) into an undefined value, so the argument register is returned instead of 0.",
+      "answer": "LangRef: sext i1 true to i2 is 3 unsigned, and 1 udiv 3 is 0.",
+      "isInterpreted": true,
+      "expected": "0\n0\n"
+    },
+    {
+      "source": "llvm/llvm-project#72777",
+      "program": "72777",
+      "component": "MachineCombiner",
+      "what": "Reassociation keeps nsw on the new add and the peephole optimizer then folds the compare into ADDS, so sshl.sat.i64 saturates to INT64_MAX instead of INT64_MIN.",
+      "answer": "Hand evaluation of the IR per LangRef (the add nsw does not overflow for these arguments), matching the report's Alive result 0x8000000000000000.",
+      "isInterpreted": true,
+      "expected": "-9223372036854775808\n10\n3962\n"
+    },
+    {
+      "source": "llvm/llvm-project#73787",
+      "program": "73787",
+      "component": "AArch64ExpandPseudoInsts",
+      "what": "The call mask of a returns_twice call is dropped, so the branch reads the argument from w0, which the call clobbered.",
+      "answer": "By hand: branch on the unchanged argument b.",
+      "isInterpreted": true,
+      "expected": "1\n2\n1\n"
+    },
+    {
+      "source": "llvm/llvm-project#74248",
+      "program": "74248",
+      "component": "SelectionDAG",
+      "what": "Load, insertelement at a variable index and store become a single byte store, so an out-of-bounds index writes memory outside the vector.",
+      "answer": "LangRef: an out-of-bounds insertelement only makes the vector poison, so the store touches just its 16 bytes and the bytes after them keep their initial values.",
+      "isInterpreted": true,
+      "expected": "17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32\n33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48\n17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32\n33 34 35 36 37 38 39 40 41 42 43 44 45 46 47 48\n1 2 3 4 5 200 7 8 9 10 11 12 13 14 15 16\n17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32\n"
+    },
+    {
+      "source": "llvm/llvm-project#74680",
+      "program": "74680",
+      "component": "MachineCopyPropagation",
+      "what": "A needed mov w8, w0 is removed, so the jump table is indexed with unspecified upper bits of the i32 argument.",
+      "answer": "LangRef switch and phi semantics for each argument pair.",
+      "isInterpreted": true,
+      "expected": "0\n1\n1\n1\n0\n"
+    },
+    {
+      "source": "llvm/llvm-project#75822",
+      "program": "75822",
+      "component": "SelectionDAG",
+      "what": "A vector signed less-than against a MOVI splat of a different lane width is folded into a compare with zero.",
+      "answer": "LangRef icmp slt applied lane by lane by hand.",
+      "isInterpreted": true,
+      "expected": "1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 \n1 0 0 0 1 0 0 0 1 0 0 0 1 0 0 0 \n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 \n1 0 1 0 1 0 1 0 \n1 0 0 0 1 0 0 0 \n0 0 0 0 0 0 0 0 \n1 1 1 1 \n1 1 1 1 \n1 0 1 1 \n"
+    },
+    {
+      "source": "llvm/llvm-project#76202",
+      "leftOut": "There is no reproducer, only an expired link to a UBSan sanitizer buildbot run."
+    },
+    {
+      "source": "llvm/llvm-project#76769",
+      "program": "76769",
+      "component": "SelectionDAG",
+      "what": "The add of a zero-extended vector to itself before an add reduction is selected as ushll #0, so the doubling is lost.",
+      "answer": "LangRef: the result is twice the sum of the four bytes.",
+      "isInterpreted": true,
+      "expected": "20\n2040\n670\n"
+    },
+    {
+      "source": "llvm/llvm-project#77915",
+      "program": "77915",
+      "component": "AArch64ExpandPseudoInsts",
+      "what": "Bundling a BTI returns_twice call drops the argument registers, so the copy that sets up x0 is deleted as dead.",
+      "answer": "By hand: both calls pass the same x and 1, and the function returns the sum of the two returned values.",
+      "isInterpreted": true,
+      "expected": "1234567890123 1\n1234567890123 1\n198\n-7 1\n-7 1\n198\n"
+    },
+    {
+      "source": "llvm/llvm-project#78174",
+      "program": "78174",
+      "component": "AArch64 backend (speculative load hardening with PAuthLR return signing)",
+      "what": "Both passes use x16, so the epilogue masks SP with a code address instead of the taint mask and corrupts the stack pointer.",
+      "answer": "The function returns 0 and must leave the caller's stack intact, so main prints 0 and its unchanged stack value twice.",
+      "isInterpreted": false,
+      "expected": "0 1234\n0 1234\n"
+    },
+    {
+      "source": "llvm/llvm-project#86711",
+      "program": "86711",
+      "component": "SelectionDAG",
+      "what": "Vector i64 to f32 conversion goes through f64 and rounds twice, giving 2^64 (or 2^63) instead of the value just below.",
+      "answer": "IEEE round-to-nearest-even computed by hand from the integer inputs, matching the report's scalar result.",
+      "isInterpreted": true,
+      "expected": "5f7fffff\n5f7fffff 40400000\n5effffff deffffff\n"
+    },
+    {
+      "source": "llvm/llvm-project#88784",
+      "program": "88784",
+      "component": "SelectionDAG",
+      "what": "An AArch64 isel pattern selects uabdl without checking that the added and xored value is the sign of the difference, giving 13 instead of -13.",
+      "answer": "LangRef arithmetic per lane: (s + (a - b)) xor s with s = c >> 15, matching the report's -13.",
+      "isInterpreted": true,
+      "expected": "0 -13 0 0 0 0 0 0\n190 -13 0 255 -254 -1 4 -11\n-190 -13 0 255 -254 1 4 11\n"
+    },
+    {
+      "source": "llvm/llvm-project#88950",
+      "program": "88950",
+      "component": "MachineCombiner",
+      "what": "Add/sub reassociation keeps nsw and a needed cmp is then removed, so sshl.sat returns INT64_MIN instead of INT64_MAX. Reported fixed.",
+      "answer": "Hand evaluation of or/add/sub/sshl.sat by LangRef, matching the report's Alive values.",
+      "isInterpreted": true,
+      "expected": "9223372036854775807\n16\n-9223372036854775808\n"
+    },
+    {
+      "source": "llvm/llvm-project#89230",
+      "leftOut": "The fault is in the IR clang emitted: it stores the union as i124, which leaves the top 4 bits of the imaginary double unspecified. It was fixed in clang (PR 91364) by using i128."
+    },
+    {
+      "source": "llvm/llvm-project#90242",
+      "program": "90242",
+      "component": "GlobalISel",
+      "what": "LoadStoreOpt merges stores to G[i] and G[1] into one 8-byte store at G[i], so G[1] is not cleared and G[i+1] is.",
+      "answer": "LangRef store and getelementptr semantics: exactly elements i and 1 become zero.",
+      "isInterpreted": true,
+      "expected": "100 0 102 0 104 105 106 107 108 109\n0 0 102 103 104 105 106 107 108 109\n100 0 102 103 104 105 106 0 108 109\n100 0 102 103 104 105 106 107 108 109\n"
+    },
+    {
+      "source": "llvm/llvm-project#90245",
+      "program": "90245",
+      "component": "GlobalISel",
+      "what": "The combiner treats sub and sub nsw as identical and folds the select to the poison-generating one, so f returns 1 instead of 0.",
+      "answer": "LangRef: select false picks the sub without nsw, whose wrapped value 0x7FFFFFF3 is positive.",
+      "isInterpreted": true,
+      "expected": "0\n1\n"
+    },
+    {
+      "source": "llvm/llvm-project#90532",
+      "program": "90532",
+      "component": "GlobalISel",
+      "what": "A branch on a select with an fcmp false condition is lowered wrongly, so f(false) returns 0 instead of 1.",
+      "answer": "LangRef control flow, matching the Alive trace in the report.",
+      "isInterpreted": true,
+      "expected": "1\n0\n"
+    },
+    {
+      "source": "llvm/llvm-project#95093",
+      "program": "95093",
+      "component": "SelectionDAG",
+      "what": "Variadic calls with preserve_nonecc pass the variadic arguments in preserve_none registers, while va_start and va_arg read the C convention locations.",
+      "answer": "C varargs semantics: va_arg returns the first variadic argument, 42 and then -123456.",
+      "isInterpreted": false,
+      "expected": "42\n-123456\n"
+    },
+    {
+      "source": "llvm/llvm-project#95954",
+      "leftOut": "Not a defect: the reporter withdrew it (\"I tricked myself here\"), as the extra bit lies outside the i31 result."
+    },
+    {
+      "source": "llvm/llvm-project#96146",
+      "leftOut": "The report has no reproducer (no C or IR), only a register-unit liveness problem in post-RA MachineLICM that existed on trunk in mid 2024 and was worked around by PR 95926; a program written from it could not be shown to reach the defect."
+    },
+    {
+      "source": "llvm/llvm-project#97147",
+      "program": "97147",
+      "component": "SelectionDAG",
+      "what": "A multiply by an opaque 0x80000000 constant is removed and x is returned unchanged.",
+      "answer": "LangRef mul modulo 2^32 computed by hand.",
+      "isInterpreted": true,
+      "expected": "2147483648\n0\n2147483648\n"
+    },
+    {
+      "source": "llvm/llvm-project#117819",
+      "leftOut": "The report has no reproducer: it only names a commit and the Highway div_test, so there is no IR or small core to write from it."
+    },
+    {
+      "source": "llvm/llvm-project#121229",
+      "leftOut": "It needs SVE2, and it was closed as invalid: the C++ source breaks strict aliasing (undefined behaviour), so it is not an LLVM defect."
+    },
+    {
+      "source": "llvm/llvm-project#125989",
+      "program": "125989",
+      "component": "SelectionDAG",
+      "what": "The zext deinterleave-shuffle combine yields 0 instead of 2 * lane 4 for the first element.",
+      "answer": "Hand evaluation of the shufflevector, zext, add, trunc and extractelement, matching the report's value 2.",
+      "isInterpreted": true,
+      "expected": "2\n18\n14464\n"
+    },
+    {
+      "source": "llvm/llvm-project#125990",
+      "program": "125990",
+      "component": "AArch64 backend (vector shuffle/zext/add/trunc lowering)",
+      "what": "The wrong source lane is used, so lane 0 of the result is 0 instead of 2.",
+      "answer": "By LangRef, lane 0 is twice argument lane 4 truncated to i16, which matches the report's value of 2.",
+      "isInterpreted": true,
+      "expected": "2\n14464\n"
+    },
+    {
+      "source": "llvm/llvm-project#126200",
+      "program": "126200",
+      "component": "GlobalISel",
+      "what": "A thread_local variable is referenced by its plain symbol instead of the __emutls_v one, so linking fails.",
+      "answer": "LangRef load and store semantics of a thread_local global in one thread.",
+      "isInterpreted": true,
+      "expected": "7\n42\n"
+    },
+    {
+      "source": "llvm/llvm-project#128006",
+      "leftOut": "It is about ACLE intrinsic semantics against MVE (32-bit ARM) or a non-default FPCR. Under the default AArch64 floating-point environment the folds are valid LLVM IR semantics."
+    },
+    {
+      "source": "llvm/llvm-project#129843",
+      "leftOut": "The wrong ctpop.i128 lowering shows only on aarch64_be."
+    },
+    {
+      "source": "llvm/llvm-project#137274",
+      "program": "137274",
+      "component": "SelectionDAG",
+      "what": "The top32Zero check looks at the loaded value of a pre-indexed load but is applied to the updated address, so a 64-bit mul becomes umull.",
+      "answer": "LangRef 64-bit mul: result divided by the address is 7 and the difference from address*7 is 0.",
+      "isInterpreted": true,
+      "expected": "7 0\n"
+    },
+    {
+      "source": "llvm/llvm-project#138019",
+      "leftOut": "Not an LLVM defect: the Linux kernel read a .bss variable before .bss was zeroed, and the IR transform only exposed it."
+    },
+    {
+      "source": "llvm/llvm-project#139856",
+      "leftOut": "ARM64EC on Windows only; the report says it does not reproduce even on arm64 Windows."
+    },
+    {
+      "source": "llvm/llvm-project#139866",
+      "program": "139866",
+      "component": "SelectionDAG",
+      "what": "Custom lowering turns fshl by constant 0 into fshr by 64, which returns the second operand instead of the first.",
+      "answer": "LangRef llvm.fshl with shift 0 returns the first operand, and shl i128 1, 0 is 1.",
+      "isInterpreted": true,
+      "expected": "0\n1234605616436508552\n0 1\n"
+    },
+    {
+      "source": "llvm/llvm-project#140707",
+      "program": "140707",
+      "component": "SelectionDAG",
+      "what": "The ctpop result is inserted into a 32-bit vector lane with a byte move, leaving three bytes of the lane stale.",
+      "answer": "Hand evaluation of ctpop, insertelement and sub on both inputs.",
+      "isInterpreted": true,
+      "expected": "256 992\n0 -27\n"
+    },
+    {
+      "source": "llvm/llvm-project#141928",
+      "leftOut": "Not an LLVM defect: the Fortran test aliases a Cray pointee with another variable, which flang's TBAA may assume never happens. It was closed as wontfix."
+    },
+    {
+      "source": "llvm/llvm-project#145635",
+      "leftOut": "Needs SME streaming mode and scalable vectors, which are not available with apple-m1."
+    },
+    {
+      "source": "llvm/llvm-project#154343",
+      "leftOut": "The emitted IR is fcvtzs.i32.f16 followed by trunc, which the backend compiles correctly. The wrong saturation comes from clang's lowering of the intrinsic."
+    },
+    {
+      "source": "llvm/llvm-project#156312",
+      "leftOut": "Big endian only (aarch64_be): the bit order of the <4 x i1> mask is correct on little endian."
+    },
+    {
+      "source": "llvm/llvm-project#167610",
+      "leftOut": "The wrong result appears only when the module is loaded and linked by LLJIT in memory with a static compiler-rt. No code generation defect in the IR was identified, so a natively compiled program cannot show it."
+    },
+    {
+      "source": "llvm/llvm-project#171494",
+      "program": "171494",
+      "component": "GlobalISel",
+      "what": "An atomic release store of a half bitcast to i16 emits mrs from NZCV instead of fmov, storing garbage.",
+      "answer": "LangRef bitcast and IEEE half encodings: the stored i16 is the bit pattern of the half (0x3E00, 0xC000, 0x7BFF).",
+      "isInterpreted": true,
+      "expected": "15872\n49152\n31743\n"
+    },
+    {
+      "source": "llvm/llvm-project#173895",
+      "program": "173895",
+      "component": "GlobalISel",
+      "what": "An i8 extracted from a vector is not zero-extended, so an unsigned value above 127 compares as negative.",
+      "answer": "LangRef zext and icmp sge by hand; matches the report's value 1 from -O1 and gcc.",
+      "isInterpreted": true,
+      "expected": "1 0 0 0\n1 0 0 0\n"
+    },
+    {
+      "source": "llvm/llvm-project#175323",
+      "leftOut": "Labelled invalid: the crash was traced to a bug in Apple's allocator, not in LLVM."
+    },
+    {
+      "source": "llvm/llvm-project#176954",
+      "program": "176954",
+      "component": "SelectionDAG",
+      "what": "The lowering of a partial add reduction from 16 x i8 into 2 x i32, produced by LoopVectorize, loses part of the sum.",
+      "answer": "LangRef partial.reduce.add: the sum of the result lanes equals the accumulator total plus the sum of all input elements.",
+      "isInterpreted": false,
+      "expected": "16\n1220\n3960\n84\n"
+    },
+    {
+      "source": "llvm/llvm-project#178644",
+      "leftOut": "cttz.elts on v4i1 is wrong only in the SVE lowering (neoverse-v2); the report says the NEON lowering is correct."
+    },
+    {
+      "source": "llvm/llvm-project#180251",
+      "leftOut": "Needs SVE (-march=armv9-a+sve), which Apple M-series CPUs do not have; the cause is alias information for scalable masked loads."
+    },
+    {
+      "source": "llvm/llvm-project#197083",
+      "program": "197083",
+      "component": "SelectionDAG",
+      "what": "Fixed-point conversion intrinsics between half and i32 or i64 are selected in the 16-bit register form, dropping the upper integer bits.",
+      "answer": "Hand computation of value/2^16 or value*2^16 and the IEEE half encodings.",
+      "isInterpreted": false,
+      "expected": "3c00\nbe00\n3e00\n3c00\n3e00\n65536000\n-65536000\n65536000\n65536000\n65536000\n",
+      "wrong": {
+        "apple": [
+          "O1",
+          "O2",
+          "O3"
+        ],
+        "llvm": [
+          "O1",
+          "O2",
+          "O3"
+        ]
+      },
+      "reach": {
+        "unreachable": "The translator never writes the conversions between a half and a fixed-point number, which are intrinsics of ARM's"
+      }
+    },
+    {
+      "source": "llvm/llvm-project#204939",
+      "leftOut": "Only happens with SVE and a vector length above 128 bits."
+    },
+    {
+      "source": "llvm/llvm-project#205830",
+      "program": "205830",
+      "component": "FastISel",
+      "what": "sext of a signext argument to i64 is dropped, so negative values are zero-extended from 32 bits.",
+      "answer": "LangRef sext semantics, matching the report's expected code.",
+      "isInterpreted": true,
+      "expected": "-1\n100\n-2\n"
+    },
+    {
+      "source": "llvm/llvm-project#212528",
+      "leftOut": "The bad code comes from lowering a frame index with a scalable SVE part into ADD/ADDVL with xzr as destination; the reduced IR requires +sve."
+    },
+    {
+      "source": "llvm/llvm-project#213548",
+      "leftOut": "It is a missing entry in the Windows Control Flow Guard longjmp table for a dllimport setjmp (-mguard=cf); none of that exists on macOS."
+    },
+    {
+      "source": "llvm/llvm-project#215824",
+      "leftOut": "It needs SME streaming mode (-march=armv9-a+sme, M4); the default apple-m1 CPU has no SME."
+    },
+    {
+      "source": "llvm/llvm-project#215839",
+      "program": "215839",
+      "component": "SelectionDAG",
+      "what": "The AND mask of a 16-bit add followed by a compare is removed although the loaded value is sign-extended, so the comparison with 9878 fails.",
+      "answer": "LangRef i16 wrapping add and icmp, computed by hand; the report says the case must match and terminate.",
+      "isInterpreted": true,
+      "expected": "1 -27040\n1 -27040\n1 -27040 9878\n0 -10853\n0 -10853\n2 -10853 26065\n0 10\n0 10\n0 10 36928\n0 28618\n1 28618\n0 28618 0\n"
+    },
+    {
+      "source": "llvm/llvm-project#216420",
+      "leftOut": "About the clang builtin __builtin_isfpclass on vectors; the text has only a godbolt link, with no code, IR or description of the wrong result."
+    },
+    {
+      "source": "llvm/llvm-project#218668",
+      "program": "218668",
+      "component": "SelectionDAG",
+      "what": "The any-overflow mask of a <32 x i8> add.with.overflow is built from the sum, not from the overflow comparison.",
+      "answer": "LangRef uadd/sadd.with.overflow computed by hand for each input.",
+      "isInterpreted": true,
+      "expected": "0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32\n0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30 31 32\n0 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200 200\n1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 44\n1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 128 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+      "wrong": {
+        "apple": [
+          "O1",
+          "O2",
+          "O3"
+        ]
+      },
+      "reach": {
+        "unreachable": "The translator writes with.overflow only for one number and never for a vector, and LLVM makes none for a vector of those. What goes wrong is the second result of an instruction, and a comparison has one"
+      }
+    },
+    {
+      "source": "llvm/llvm-project#218676",
+      "leftOut": "The {i16,i16} stack argument is read wrongly only on big-endian AArch64, PowerPC64 and SPARC64; the report shows little-endian AArch64 printing the right bytes."
+    },
+    {
+      "source": "llvm/llvm-project#221122",
+      "leftOut": "The defect exists only on aarch64_be."
+    },
+    {
+      "source": "llvm/llvm-project#221458",
+      "leftOut": "Appears only with -march=armv8.6-a or armv9 and not with armv8.5-a. apple-m1 has no BF16."
+    },
+    {
+      "source": "llvm/llvm-project#225060",
+      "leftOut": "Returning the sret pointer in x0 is a Windows arm64 ABI rule only."
+    },
+    {
+      "source": "llvm/llvm-project#226116",
+      "leftOut": "It needs SVE and ArmPL, and the report traced it to a bug in the vector math library (optimized-routines), not in LLVM."
+    },
+    {
+      "source": "llvm/llvm-project#227209",
+      "leftOut": "Only the FPSR.QC flag is lost and the values are right. LLVM IR does not model that flag (maintainers say it is unsupported), and reading it needs inline assembly."
+    },
+    {
+      "source": "llvm/llvm-project#231574",
+      "leftOut": "The wrong BITCAST only reorders lanes on big-endian targets."
+    },
+    {
+      "source": "llvm/llvm-project#232154",
+      "leftOut": "The bitcast after zip1 scrambles lanes only on aarch64_be; little endian output is correct."
+    },
+    {
+      "source": "llvm/llvm-project#235610",
+      "leftOut": "Needs SVE intrinsics (sve.dupq.lane), which apple-m1 does not have."
+    },
+    {
+      "source": "llvm/llvm-project#235611",
+      "leftOut": "Only SVE shift and divide intrinsics are affected."
+    },
+    {
+      "source": "llvm/llvm-project#236673",
+      "leftOut": "KCFI sanitizer instrumentation (-fsanitize=kcfi, reported on ELF/Linux)."
+    },
+    {
+      "source": "llvm/llvm-project#236674",
+      "leftOut": "Wrong unwind opcodes for paired Q registers exist only with Windows CFI, and the reproducer relies on inline assembly."
+    },
+    {
+      "source": "llvm/llvm-project#236681",
+      "leftOut": "It is the offset of the KCFI sanitizer check with patchable function prefixes on Linux."
+    },
+    {
+      "source": "llvm/llvm-project#237687",
+      "leftOut": "Needs a store through a 32-bit address space 271/272 (MS __ptr32) pointer, so the target must be below 4 GiB, which arm64 macOS reserves as page zero."
+    },
+    {
+      "source": "llvm/llvm-project#237850",
+      "leftOut": "Only aarch64_be misreads the stack-passed i1 vector; the report states the little-endian build is correct for every mask."
+    },
+    {
+      "source": "llvm/llvm-project#237862",
+      "leftOut": "Needs authenticated calls with data keys under the arm64e or pauthtest ABI, which a default arm64-apple-macosx program does not use."
+    },
+    {
+      "source": "llvm/llvm-project#237864",
+      "leftOut": "Needs SVE scalable vectors together with SafeStack instrumentation on Linux."
+    },
+    {
+      "source": "llvm/llvm-project#238632",
+      "leftOut": "The concat_vectors of truncates fold is wrong only on big-endian AArch64."
+    },
+    {
+      "source": "llvm/llvm-project#238712",
+      "leftOut": "The faulty generic path is taken only when NEON is unavailable in streaming-compatible SVE/SME code."
+    },
+    {
+      "source": "llvm/llvm-project#239453",
+      "program": "239453",
+      "component": "AArch64 frame lowering",
+      "what": "A preserve_most function with a 64-byte aligned local uses x9 as the stack realignment scratch without saving it, destroying a value the caller keeps in x9.",
+      "answer": "LangRef and the preserve_most convention: the call changes none of the caller's values, so the 20 volatile-loaded globals print unchanged.",
+      "isInterpreted": true,
+      "expected": "1000003 2000006 3000009 4000012 5000015 6000018 7000021 8000024 9000027 10000030 11000033 12000036 13000039 14000042 15000045 16000048 17000051 18000054 19000057 20000060\n",
+      "wrong": {
+        "apple": [
+          "O1",
+          "O2",
+          "O3"
+        ],
+        "llvm": [
+          "O1",
+          "O2",
+          "O3"
+        ]
+      },
+      "reach": {
+        "unreachable": "The translator never writes preserve_most, and neither does the runtime"
+      }
+    },
+    {
+      "source": "llvm/llvm-project#240103",
+      "program": "240103",
+      "component": "SelectionDAG",
+      "what": "Without +bf16, a vector bfloat fadd takes the ties-to-even bias from a loaded operand instead of the sum, so exact ties round the wrong way.",
+      "answer": "Exact sums computed by hand-written integer arithmetic and rounded to nearest even in bfloat.",
+      "isInterpreted": true,
+      "expected": "4016 4018 401a 401c 401e 4020 4022 4024\n4014 4016 4018 401a 401c 401e 4020 4022\n4014 4016 4018 401a 401c 401e 4020 4022\n4016 4018 401a 401c 401e 4020 4022 4024\n",
+      "wrong": {
+        "apple": [
+          "O1",
+          "O2",
+          "O3"
+        ]
+      },
+      "reach": {
+        "unreachable": "Rattle has no bfloat"
+      }
+    },
+    {
+      "source": "llvm/llvm-project#240293",
+      "leftOut": "Only big-endian aarch64_be is wrong; the store pattern is correct on little endian."
+    },
+    {
+      "source": "llvm/llvm-project#241864",
+      "program": "241864",
+      "component": "AArch64 instruction selection (sbfiz patterns)",
+      "what": "Sign extension of an i8 shifted right by 8 or more in a promoted register is selected as sbfiz, giving a left-shifted value instead of 0 or -1.",
+      "answer": "LangRef ashr and sext give -1 for a negative byte and 0 otherwise, as the report expects.",
+      "isInterpreted": true,
+      "expected": "-1 -1 18446744073709551615 1\n0 0 0 0\n-1 -1 18446744073709551615 1\n0 0 0 0\n"
+    },
+    {
+      "source": "llvm/llvm-project#244153",
+      "leftOut": "The wrong known bits are for SVE predicated shift nodes formed from sve.* intrinsics, and apple-m1 has no SVE."
+    },
+    {
+      "source": "llvm/llvm-project#244169",
+      "program": "244169",
+      "component": "SelectionDAG (AArch64 tryToConvertShuffleOfTbl2ToTbl4)",
+      "what": "Merging two tbl2 into a tbl4 makes out-of-range indices read other table registers instead of yielding 0.",
+      "answer": "NEON tbl2 semantics (index 32 or more gives 0) applied by hand to each lane.",
+      "isInterpreted": false,
+      "expected": "0 0 0 0 0 0 0 0 32 36 40 44 48 52 56 0\n5 5 5 5 5 5 5 5 32 36 40 44 48 52 56 0\n0 0 0 0 0 0 0 0 32 36 40 44 48 52 56 0\n",
+      "wrong": {
+        "apple": [
+          "O1",
+          "O2",
+          "O3"
+        ],
+        "llvm": [
+          "O1",
+          "O2",
+          "O3"
+        ]
+      },
+      "reach": {
+        "unreachable": "The translator writes tbl1 only. The tbl2 that LLVM makes itself have no lane that is out of range where the result is used, since only the lanes past the end of a shorter result have such an index"
+      }
+    },
+    {
+      "source": "llvm/llvm-project#244524",
+      "program": "244524",
+      "component": "SelectionDAG",
+      "what": "A v2i64 multiply by splat INT64_MIN is lowered as a shift by 64, so the multiply and its store are deleted.",
+      "answer": "Integer multiplication modulo 2^64: odd lanes times INT64_MIN give 0x8000000000000000 and even lanes give 0.",
+      "isInterpreted": true,
+      "expected": "8000000000000000 8000000000000000\n0 8000000000000000\n"
+    },
+    {
+      "source": "llvm/llvm-project#245418",
+      "program": "245418",
+      "component": "AArch64 SelectionDAG instruction selection",
+      "what": "An i32 ashr by 27 of an i16-narrowed value is selected as sbfiz, so 0 becomes 549755813888.",
+      "answer": "LangRef evaluation: (-145 / 12) & 12 is 4 and 4 >> 27 is 0, matching the report.",
+      "isInterpreted": true,
+      "expected": "0 3\n-1 0\n0 103\n"
+    },
+    {
+      "source": "llvm/llvm-project#245953",
+      "leftOut": "Unaligned LDNP/STNP is wrong only when alignment faults are enforced; macOS user space allows unaligned access to normal memory, so the output is the same."
+    },
+    {
+      "source": "llvm/llvm-project#246256",
+      "leftOut": "va_arg of small vectors reads 0 only on aarch64_be; little endian is correct."
+    },
+    {
+      "source": "llvm/llvm-project#246653",
+      "leftOut": "It fails only with libgcc's __ashrti3, which reads a 64-bit shift count. Apple's compiler-rt takes a 32-bit int, so the upper bits are ignored."
+    },
+    {
+      "source": "llvm/llvm-project#246929",
+      "leftOut": "Only Windows targets are affected: __chkstk in the prologue clobbers lr before llvm.returnaddress reads it."
+    },
+    {
+      "source": "llvm/llvm-project#246969",
+      "program": "246969",
+      "component": "SelectionDAG (AArch64 trySQDMULHCombine)",
+      "what": "A <2 x i16> saturating Q15 multiply is emitted as sqdmulh on 32-bit lanes, computing (a*b)>>31.",
+      "answer": "Hand arithmetic of (a*b)>>15 clamped to 32767, matching the report's -O0 line.",
+      "isInterpreted": true,
+      "expected": "32767 32766\n8836 -18311\n",
+      "wrong": {
+        "llvm": [
+          "O1",
+          "O2",
+          "O3"
+        ]
+      }
+    },
+    {
+      "source": "llvm/llvm-project#247916",
+      "leftOut": "An unsigned dot product is lowered to the signed SVE2 cdot, an instruction that needs SVE2 and has no NEON counterpart."
+    },
+    {
+      "source": "llvm/llvm-project#247966",
+      "leftOut": "It only occurs in SME streaming or streaming-compatible functions, and apple-m1 has no SME."
+    },
+    {
+      "source": "llvm/llvm-project#248031",
+      "leftOut": "It concerns SVE BF16 bfmla/bfmls/bfsub (+sve2p1, +sve-b16b16) instructions, which apple-m1 does not have."
+    },
+    {
+      "source": "llvm/llvm-project#248694",
+      "program": "248694",
+      "component": "SelectOptimize",
+      "what": "A single-use entry-block alloca is sunk into the loop, so each iteration reads a new uninitialized object.",
+      "answer": "By hand: seven loads of the stored 7 give 49, as the report states.",
+      "isInterpreted": true,
+      "expected": "49 0\n49 7\n"
+    },
+    {
+      "source": "llvm/llvm-project#249181",
+      "program": "249181",
+      "component": "AArch64CollectLOH (linker optimization hints)",
+      "what": "An AdrpAdd hint is emitted although the ADD's destination is redefined between ADRP and ADD, so the linker's rewrite loses the address.",
+      "answer": "LangRef store and load semantics: the stored pointer must equal @pool.",
+      "isInterpreted": true,
+      "expected": "1 1234\n1 77\n0 1 1 1\n"
+    },
+    {
+      "source": "llvm/llvm-project#250069",
+      "leftOut": "It is mis-encoding of ELF AArch64 relocations in the MCJIT RuntimeDyld loader with the tiny code model, not code generation that a natively compiled Mach-O program uses."
+    },
+    {
+      "source": "llvm/llvm-project#250115",
+      "leftOut": "The only reproducer is hand-written MIR run through a single pass; the report gives no IR that produces the required COPY with implicit-def, and finding one would need running a compiler."
+    },
+    {
+      "source": "llvm/llvm-project#250466",
+      "program": "250466",
+      "component": "MachineCombiner",
+      "what": "Accumulator chain reassociation with more than three branches drops parts of the reduction tree, so the sum of absolute differences is wrong.",
+      "answer": "The sum of absolute differences computed independently in Python; the first value, 8448, matches the report.",
+      "isInterpreted": false,
+      "expected": "8448\n3168384\n"
+    },
+    {
+      "source": "llvm/llvm-project#253240",
+      "program": "253240",
+      "component": "GlobalISel",
+      "what": "The interleaved store combine ignores shuffle start indexes and emits st2 of the wrong lanes.",
+      "answer": "LangRef shufflevector mask <2,0,3,1> applied by hand.",
+      "isInterpreted": true,
+      "expected": "20 10 21 11\n"
+    },
+    {
+      "source": "llvm/llvm-project#254080",
+      "leftOut": "Unreduced report: it depends on OpenSSH ref10 ed25519.c and a freestanding libc under QEMU, has no IR or small core, and may be undefined behaviour in the source."
+    },
+    {
+      "source": "llvm/llvm-project#254266",
+      "program": "254266",
+      "component": "GlobalISel (AArch64 combiners, G_UBFX of width 0)",
+      "what": "A zero-width bitfield extract is selected as a left shift, so expressions that are always 0, or equal to a == 0, give other values.",
+      "answer": "By LangRef the and is always 0 for f and g, and h is a == 0, as the report states.",
+      "isInterpreted": true,
+      "expected": "0\n0\n0\n0\n0\n1\n"
+    },
+    {
+      "source": "llvm/llvm-project#254430",
+      "program": "254430",
+      "component": "GlobalISel",
+      "what": "The CMN fold swaps the icmp predicate twice, so the returned boolean is computed with the unswapped predicate (f(0) returns false instead of true).",
+      "answer": "LangRef: the result is (-x <= 3) signed, as the report states.",
+      "isInterpreted": true,
+      "expected": "1\n0\n0\n1\n1\n1\n1\n"
+    },
+    {
+      "source": "llvm/llvm-project#254555",
+      "leftOut": "The over-read needs masked interleaved loads, which the vectorizer forms only with SVE masked memory operations; NEON on apple-m1 has none."
+    },
+    {
+      "source": "llvm/llvm-project#254656",
+      "program": "254656",
+      "component": "SelectionDAG",
+      "what": "foldSelectCCToShiftAnd does not freeze a possibly poison !range load, so the select returns the loaded byte instead of 0 for negative n.",
+      "answer": "LangRef select (an unchosen poison operand does not propagate), by hand; matches the report's 0.",
+      "isInterpreted": true,
+      "expected": "0\n1\n0\n0\n"
+    },
+    {
+      "source": "llvm/llvm-project#254707",
+      "leftOut": "Only a poison flag on an intermediate MIR shift is wrong; the report found no input where the generated AArch64 code or output differs, so no program can show it."
+    },
+    {
+      "source": "llvm/llvm-project#255168",
+      "program": "255168",
+      "component": "SelectionDAG",
+      "what": "ReconstructShuffleWithRuntimeMask ignores a table type that differs from the result type and emits tbl with a bogus mrs as the table.",
+      "answer": "LangRef extractelement and insertelement by hand: each result lane is table[index], truncated to i8 for the i16 table, with all indexes in range.",
+      "isInterpreted": true,
+      "expected": "115 100 109 108 103 112 101 107\n100 101 102 103 104 105 106 107\n71 50 68 53 65 56 62 59 59 59 50 71 53 68 56 65\n207 200 206 201 205 202 204 203\n",
+      "wrong": {
+        "apple": [
+          "O1",
+          "O2",
+          "O3"
+        ],
+        "llvm": [
+          "O1",
+          "O2",
+          "O3"
+        ]
+      },
+      "reach": {
+        "rule": "translate/tests/support/cases.rs::lanes_at_variable_places"
+      }
+    },
+    {
+      "source": "llvm/llvm-project#256015",
+      "program": "256015",
+      "component": "MachineCombiner",
+      "what": "The gather-lane pattern moves volatile lane loads behind other volatile loads. main makes the order visible with two alternately protected pages and counts page faults (1 if correct, 3 if reordered).",
+      "answer": "LangRef volatile semantics require the order p0 p0 p1 p1 p2 p2 p3 p3, which changes page once.",
+      "isInterpreted": false,
+      "expected": "11 22 33 44\n1\n"
+    },
+    {
+      "source": "llvm/llvm-project#256020",
+      "program": "256020",
+      "component": "MachineCombiner (AArch64 gather-lane pattern)",
+      "what": "Lane loads are moved from earlier blocks past calls that overwrite the memory, so several lanes get the last value.",
+      "answer": "Each lane is loaded right after its own call, so the lanes are 10 11 12 13, and the failing path leaves the buffer unchanged.",
+      "isInterpreted": true,
+      "expected": "10 11 12 13\n-1 -2 -3 -4\n"
+    },
+    {
+      "source": "llvm/llvm-project#256358",
+      "program": "256358",
+      "component": "AArch64 SelectionDAG instruction selection",
+      "what": "The 64-bit and with 0xffffffff000000ff is dropped, so the signed compare with -2 picks the wrong operand for a loaded 0. Still open.",
+      "answer": "LangRef evaluation: for byte 0 the masked value is -4294967041, which is not greater than -2, matching the report's 2 1 1.",
+      "isInterpreted": true,
+      "expected": "2\n1\n1\n9\n",
+      "wrong": {
+        "apple": [
+          "O1",
+          "O2",
+          "O3"
+        ],
+        "llvm": [
+          "O1",
+          "O2",
+          "O3"
+        ]
+      },
+      "reach": {
+        "defect": 26
+      }
+    },
+    {
+      "source": "llvm/llvm-project#256550",
+      "program": "256550",
+      "component": "GlobalISel",
+      "what": "Vector smul.with.overflow takes the low half's sign with a shift of total vector bits - 1, so small negative products are reported as overflow.",
+      "answer": "LangRef smul.with.overflow per lane, computed by hand (exact product outside the element's signed range).",
+      "isInterpreted": true,
+      "expected": "0\n1\n0\n1\n0\n1\n0\n1\n0\n1\n"
+    },
+    {
+      "source": "rust-lang/rust#164536",
+      "program": "rust-164536",
+      "component": "GlobalISel",
+      "what": "The mask of an i8 is dropped after a subtraction that nuw is told of, so the higher bits of the register get into the result. Only -O0 selects instructions this way, and no program here is compiled with -O0. The translator never writes nuw either.",
+      "answer": "The explanation in the thread, and by hand: 63 - 5 is 58 and 58 / 8 is 7, and 63 - 63 is 0.",
+      "isInterpreted": false,
+      "levels": [
+        "O0",
+        "O1",
+        "O2",
+        "O3"
+      ],
+      "expected": "7 7\n0 0\n",
+      "wrong": {
+        "llvm": [
+          "O0"
+        ]
+      }
+    },
+    {
+      "source": "judge/ledger/21.json",
+      "program": "mul-of-sum-with-zero-vector",
+      "component": "SelectionDAG",
+      "what": "Apple clang ends with SIGSEGV while it selects instructions, so there is no program.",
+      "answer": "LangRef: the sum is x, and the product wraps.",
+      "isInterpreted": true,
+      "options": [
+        "-Xclang",
+        "-disable-llvm-passes"
+      ],
+      "expected": "-2691343689449507777\n",
+      "wrong": {
+        "apple": [
+          "O1",
+          "O2",
+          "O3"
+        ]
+      },
+      "reach": {
+        "defect": 21
+      }
+    }
+  ]
+}

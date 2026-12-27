@@ -1,0 +1,8 @@
+{
+  "id": "llvm-known",
+  "command": ["node", "judge/llvm-known/run.ts"],
+  "tiers": { "change": [], "adoption": [] },
+  "seconds": 600,
+  "heavy": false,
+  "inputs": ["chain/", "judge/ledger/", "pins/", "translate/tests/", "vrc/config/"]
+}
