@@ -83,6 +83,27 @@ impl Fun<'_, '_> {
         self.ins(format_args!("extractelement {} {s}, i64 {lane}", t.ll()))
     }
 
+    /// A vector's lane whose number isn't known. LLVM keeps the vector in memory for this anyway.
+    ///
+    /// It has no instruction of LLVM's for vectors, since LLVM takes several of those for one lookup in a table of bytes: when their
+    /// numbers are the lanes of one vector, and what they give becomes another one, of 8 or 16 bytes. LLVM doesn't look at the type of
+    /// the vector that they read, and gives wrong lanes if that has another number of lanes or longer ones (llvm/llvm-project#255168).
+    fn lane_from_memory(&mut self, s: &str, t: T, index: &str, u: T) -> Known<String> {
+        let size = self.size(self.unit.types.scalar(t.s))? * lanes(t)?;
+        let (all, element) = (self.scratch(size, 16), ll(t.s));
+        self.line(format_args!("store {} {s}, ptr {all}, align 16", t.ll()));
+        let Ty::Int(int) = u.s else {
+            return self.meaningless(format_args!("the lane number {:?}", u.s));
+        };
+        // One of fewer bits than an address would be negative if its highest bit is set.
+        let width = int.width().max(64);
+        let index = self.widened(int, index, width);
+        let at = self.ins(format_args!(
+            "getelementptr {element}, ptr {all}, i{width} {index}"
+        ));
+        Ok(self.ins(format_args!("load {element}, ptr {at}, align 1")))
+    }
+
     /// Makes a vector of what this gives for each lane, from the first up.
     fn each_lane(
         &mut self,
@@ -146,11 +167,12 @@ impl Fun<'_, '_> {
             }
             VectorOp::GetLane(source, index) => {
                 let ((s, t), (index, u)) = (self.value(source)?, self.value(index)?);
-                self.ins(format_args!(
-                    "extractelement {} {s}, {} {index}",
-                    t.ll(),
-                    u.ll()
-                ))
+                if index.starts_with('%') {
+                    self.lane_from_memory(&s, t, &index, u)?
+                } else {
+                    let index = format!("{} {index}", u.ll());
+                    self.ins(format_args!("extractelement {} {s}, {index}", t.ll()))
+                }
             }
             VectorOp::SetLane(source, index, new) => {
                 let ((s, t), (index, u)) = (self.value(source)?, self.value(index)?);

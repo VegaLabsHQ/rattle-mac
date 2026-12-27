@@ -526,6 +526,9 @@ pub mod vector {
     pub fn lane_indices() -> Code {
         node(2, &[])
     }
+    pub fn get_lane(source: Code, index: Code) -> Code {
+        node(5, &[&source, &index])
+    }
     pub fn shuffle(first: Code, second: Code, indices: &[u32]) -> Code {
         node(7, &[&first, &second, &indices])
     }

@@ -2035,6 +2035,47 @@ fn names(cases: &mut Cases) {
     cases.add("names", " 1 2 3 exit 0", it.done());
 }
 
+/// Lanes of one vector, at places that are the lanes of another. Together they are a third one, whose lanes are shorter. LLVM takes
+/// the vectors for one lookup of bytes in a table, though the first one has no table of bytes.
+fn lanes_at_variable_places(cases: &mut Cases) {
+    let mut it = case();
+    let hide = |ty: &Code, value| rvalue::intrinsic(intrinsic::black_box(ty.clone()), &[value]);
+    let table = it.ty(term::simd(ty::u16(), 8));
+    let bytes = it.ty(term::simd(ty::u8(), 8));
+    let vector_of = |it: &mut Builder, own: &Code, lane: fn() -> Code, all: [u64; 8]| {
+        let all = all.map(|n| constant(lane(), n));
+        let value = it.set(own.clone(), rvalue::construct(own.clone(), 0, &all));
+        it.set(own.clone(), hide(own, value))
+    };
+    let numbers = [200, 201, 202, 203, 204, 205, 206, 207];
+    let numbers = vector_of(&mut it, &table, ty::u16, numbers);
+    let places = vector_of(&mut it, &bytes, ty::u8, [7, 0, 6, 1, 5, 2, 4, 3]);
+    let found: Vec<Code> = (0..8)
+        .map(|lane| {
+            let own = vector::get_lane(places.clone(), constant(ty::u64(), lane));
+            let place = it.set_vector(ty::u8(), own);
+            let place = it.set(ty::u64(), rvalue::cast(ty::u8(), ty::u64(), place));
+            let number = it.set_vector(ty::u16(), vector::get_lane(numbers.clone(), place));
+            it.set(ty::u8(), rvalue::cast(ty::u16(), ty::u8(), number))
+        })
+        .collect();
+    let found = it.set(bytes.clone(), rvalue::construct(bytes.clone(), 0, &found));
+    let found = it.set(bytes.clone(), hide(&bytes, found));
+    for lane in 0..8 {
+        let own = vector::get_lane(found.clone(), constant(ty::u64(), lane));
+        let own = it.set_vector(ty::u8(), own);
+        it.report_as(ty::u8(), own);
+    }
+    // The number of a lane is never negative, also if its type is short.
+    let many = it.ty(term::simd(ty::u16(), 256));
+    let numbers = it.set_vector(many, vector::lane_indices());
+    let place = it.set(ty::u8(), hide(&ty::u8(), constant(ty::u8(), 200)));
+    let number = it.set_vector(ty::u16(), vector::get_lane(numbers, place));
+    it.report_as(ty::u16(), number);
+    let expected = " 207 200 206 201 205 202 204 203 200 exit 0";
+    cases.add("lanes_at_variable_places", expected, it.done());
+}
+
 fn vectors(cases: &mut Cases) {
     let mut it = case();
     let numbers = |it: &mut Builder, lane: fn() -> Code, count: u32, added: u64| {
@@ -2237,6 +2278,7 @@ pub fn all_cases() -> Cases {
         atomics_on_bools,
         names,
         vectors,
+        lanes_at_variable_places,
     ] {
         add(&mut cases);
     }
