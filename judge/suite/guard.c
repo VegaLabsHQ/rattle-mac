@@ -107,6 +107,11 @@ struct member { pid_t pid; uint64_t start; };
 static struct member members[MOST_LISTED];
 static size_t member_count;
 
+// The groups that members were in. One may outlive its first process, and then nothing else leads to the rest of it. No new process gets
+// the number of a group that is there.
+static pid_t groups[MOST_LISTED];
+static size_t group_count;
+
 // When a process started, or 0 if it has ended.
 static uint64_t start_of(pid_t pid) {
     struct proc_bsdinfo info;
@@ -122,25 +127,44 @@ static void add_member(pid_t pid) {
     if (start && member_count < MOST_LISTED) members[member_count++] = (struct member){pid, start};
 }
 
-// Adds the processes of a group, or those that a process has started.
-static void add_members(uint32_t kind, pid_t of) {
+// Adds the processes of a group, or those that a process has started. Gives how many there are.
+static size_t add_members(uint32_t kind, pid_t of) {
     static pid_t found[MOST_LISTED];
     int bytes = proc_listpids(kind, (uint32_t)of, found, sizeof found);
     check(bytes >= 0, "the processes of the test");
-    for (size_t i = 0; i < (size_t)bytes / sizeof *found; i++) add_member(found[i]);
+    size_t count = (size_t)bytes / sizeof *found;
+    for (size_t i = 0; i < count; i++) add_member(found[i]);
+    return count;
+}
+
+static int is_member(pid_t pid) {
+    for (size_t i = 0; i < member_count; i++) if (members[i].pid == pid) return 1;
+    return 0;
+}
+
+// Adds the group of a member with all that is in it, but not one that others have made, which a program may join.
+static void add_group(pid_t group) {
+    if (group <= 0 || group == getpgrp() || group_count == MOST_LISTED) return;
+    for (size_t i = 0; i < group_count; i++) if (groups[i] == group) return;
+    // It has the number of its first process.
+    if (!is_member(group) && start_of(group)) return;
+    groups[group_count++] = group;
+    add_members(PROC_PGRP_ONLY, group);
 }
 
 static void find_members(void) {
     size_t left = 0;
     for (size_t i = 0; i < member_count; i++) if (start_of(members[i].pid) == members[i].start) members[left++] = members[i];
     member_count = left;
+    left = 0;
+    for (size_t i = 0; i < group_count; i++) if (add_members(PROC_PGRP_ONLY, groups[i])) groups[left++] = groups[i];
+    group_count = left;
     add_members(PROC_PGRP_ONLY, getpgrp());
     add_members(PROC_PPID_ONLY, getpid());
     // This also goes to those that it adds.
     for (size_t i = 0; i < member_count; i++) {
         add_members(PROC_PPID_ONLY, members[i].pid);
-        // A group has the number of its first process.
-        if (getpgid(members[i].pid) == members[i].pid) add_members(PROC_PGRP_ONLY, members[i].pid);
+        add_group(getpgid(members[i].pid));
     }
 }
 

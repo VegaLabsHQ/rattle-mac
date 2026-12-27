@@ -340,10 +340,15 @@ const GREEDY = `
 #include <string.h>
 #include <unistd.h>
 static void *wait_long(void *it) { sleep(60); return it; }
+// This and all below stop far below what the computer has, also if nobody ends it.
+static void start_threads(void) {
+    for (int i = 0; i < 60; i++) { pthread_t it; if (pthread_create(&it, NULL, wait_long, NULL)) exit(3); }
+    sleep(60);
+    _exit(0);
+}
 int main(int count, char **words) {
     (void)count;
-    // Each of these stops far below what the computer has, also if nobody ends it.
-    if (!strcmp(words[1], "threads")) for (int i = 0; i < 60; i++) { pthread_t it; if (pthread_create(&it, NULL, wait_long, NULL)) return 3; }
+    if (!strcmp(words[1], "threads")) start_threads();
     if (!strcmp(words[1], "processes")) for (int i = 0; i < 12; i++) if (!fork()) { sleep(60); _exit(0); }
     // If this were not volatile, clang would leave out memory that nobody reads.
     if (!strcmp(words[1], "bytes")) for (volatile char *start = malloc(64 << 20), *it = start; it < start + (64 << 20); it += 4096) *it = 1;
@@ -351,7 +356,11 @@ int main(int count, char **words) {
     if (!strcmp(words[1], "written")) for (int i = 0; i < 64; i++) { static char text[1 << 20]; if (write(1, text, sizeof text) < 0) return 3; usleep(1000); }
     if (!strcmp(words[1], "left")) { if (!fork()) { sleep(60); _exit(0); } return 8; }
     // The second one is in a group of its own, and belongs to nobody once the first has ended.
-    if (!strcmp(words[1], "apart")) { if (!fork()) { setsid(); if (!fork()) for (int i = 0; i < 60; i++) { pthread_t it; if (pthread_create(&it, NULL, wait_long, NULL)) return 3; } sleep(1); _exit(0); } }
+    if (!strcmp(words[1], "apart")) { if (!fork()) { setsid(); if (!fork()) start_threads(); sleep(1); _exit(0); } }
+    // This one is only known from the time when its parent was there.
+    if (!strcmp(words[1], "orphan") && !fork()) { if (!fork()) { setsid(); while (getppid() != 1) usleep(1000); start_threads(); } usleep(200000); _exit(0); }
+    // And this one only from the group, whose first process ends as soon as it has started it.
+    if (!strcmp(words[1], "group") && !fork()) { setsid(); usleep(200000); if (!fork()) { while (getppid() != 1) usleep(1000); start_threads(); } _exit(0); }
     if (!strcmp(words[1], "abort")) __builtin_trap();
     if (!strcmp(words[1], "end")) return 7;
     sleep(60);
@@ -390,9 +399,10 @@ test('a program that takes too much is ended with all that it has started, and o
   }
   assert.equal((await runGreedy('left')).status, 8);
   assert.ok(!isLeft());
-  const apart = await runGreedy('apart');
-  assert.match(apart.stderr, /^guard: ended for its threads, since it had \d+ and may have 20\n$/);
-  assert.ok(!isLeft());
+  for (const what of ['apart', 'orphan', 'group']) {
+    assert.match((await runGreedy(what)).stderr, /^guard: ended for its threads, since it had \d+ and may have 20\n$/, what);
+    assert.ok(!isLeft(), what);
+  }
 
   assert.match((await start('0', '8', '32', '16', '/usr/bin/true')).stderr, /`0` is no limit/);
   assert.match(spawnSync(guard, ['9', '9', '9', '9', '/usr/bin/true'], { encoding: 'utf8' }).stderr, /it has to be the first process of its group/);
