@@ -350,6 +350,8 @@ int main(int count, char **words) {
     // 1 MiB each, and it stops far below what the disk has.
     if (!strcmp(words[1], "written")) for (int i = 0; i < 64; i++) { static char text[1 << 20]; if (write(1, text, sizeof text) < 0) return 3; usleep(1000); }
     if (!strcmp(words[1], "left")) { if (!fork()) { sleep(60); _exit(0); } return 8; }
+    // The second one is in a group of its own, and belongs to nobody once the first has ended.
+    if (!strcmp(words[1], "apart")) { if (!fork()) { setsid(); if (!fork()) for (int i = 0; i < 60; i++) { pthread_t it; if (pthread_create(&it, NULL, wait_long, NULL)) return 3; } sleep(1); _exit(0); } }
     if (!strcmp(words[1], "abort")) __builtin_trap();
     if (!strcmp(words[1], "end")) return 7;
     sleep(60);
@@ -388,6 +390,9 @@ test('a program that takes too much is ended with all that it has started, and o
   }
   assert.equal((await runGreedy('left')).status, 8);
   assert.ok(!isLeft());
+  const apart = await runGreedy('apart');
+  assert.match(apart.stderr, /^guard: ended for its threads, since it had \d+ and may have 20\n$/);
+  assert.ok(!isLeft());
 
   assert.match((await start('0', '8', '32', '16', '/usr/bin/true')).stderr, /`0` is no limit/);
   assert.match(spawnSync(guard, ['9', '9', '9', '9', '/usr/bin/true'], { encoding: 'utf8' }).stderr, /it has to be the first process of its group/);
@@ -400,6 +405,14 @@ test('a program that takes too much is ended with all that it has started, and o
   await waitUntil(isLeft);
   starter.kill('SIGKILL');
   await waitUntil(() => !isLeft());
+
+  // Whoever has started it may also ask it to end the test.
+  const asked = spawn(guard, ['20', '8', '32', '16', greedy, 'wait'], { stdio: 'ignore', detached: true });
+  const end = once(asked, 'close');
+  await waitUntil(isLeft);
+  asked.kill('SIGTERM');
+  assert.deepEqual(await end, [125, null]);
+  assert.ok(!isLeft());
 });
 
 test('the names of all tests have to be those that Bazel has', () => {
