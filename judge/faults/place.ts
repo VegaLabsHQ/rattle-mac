@@ -109,7 +109,7 @@ export class Place {
     const build: Rung = { name: 'build', command: [process.execPath, 'judge/faults/run.ts', '--build'], inputs: [], readsCrashReports: false, isCertain: true };
     this.#restoreSources();
     const { end, what } = await this.#climb(build, MOST_CLEAN);
-    if (end !== 'pass') throw new Error(`the compiler could not be built: ${what}`);
+    if (end !== 'pass') this.#stop([`the compiler could not be built: ${what}`]);
     this.#keepBuild();
   }
 

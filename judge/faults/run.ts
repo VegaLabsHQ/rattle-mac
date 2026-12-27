@@ -104,8 +104,11 @@ function judgeAll(folder: string, faults: readonly Fault[], commit: string): Pro
   return runInFolder(folder, async () => {
     new Place(folder).forgetProblem();
     const batch = (id: string, ...args: string[]) => ({ id, command: [process.execPath, join(import.meta.dirname, 'run.ts'), ...args, '--record', folder] });
-    const batches = [batch(CHECK, '--check'), ...faults.map(({ id }) => batch(id, '--fault', id))];
-    await runBatches({ name: `faults of ${commit.slice(0, 12)}`, key: commit, record: recordOf(folder), batches, bytes: FAULT_BYTES, seconds: FAULT_SECONDS, cwd: REPOSITORY });
+    const run = { name: `faults of ${commit.slice(0, 12)}`, key: commit, record: recordOf(folder), bytes: FAULT_BYTES, seconds: FAULT_SECONDS, cwd: REPOSITORY };
+    const check = batch(CHECK, '--check');
+    const { result } = await runBatches({ ...run, batches: [check] });
+    // Without this, each fault would start only to say the same.
+    if (result === 'pass') await runBatches({ ...run, batches: [check, ...faults.map(({ id }) => batch(id, '--fault', id))] });
     return resultOf(folder, faults);
   });
 }

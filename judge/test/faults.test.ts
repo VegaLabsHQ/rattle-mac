@@ -185,6 +185,13 @@ test('a run judges another commit once something that matters has changed', () =
   assert.deepEqual(changed(), ['translate/a.rs']);
 });
 
+test('a compiler that cannot be built keeps all faults from being judged, and says why', async () => {
+  const { place, folder } = fakePlace('unbuilt');
+  writeAll(join(folder, 'tree'), { 'judge/faults/run.ts': 'console.log("error: no clang"); process.exitCode = 1;' });
+  await assert.rejects(place.prepare(), /the compiler could not be built: error: no clang/);
+  assert.equal(place.problem(), 'the compiler could not be built: error: no clang');
+});
+
 test('what fails without a fault too says nothing of it', async () => {
   const { place, folder, fault } = fakePlace('chance');
   await place.prepare();
