@@ -9,7 +9,8 @@ use super::{
     Bodies, CHECKSUM_BYTES, Contents, Declared, Defined, Item, Stored, Versions,
     checked_to_the_end, checksum, in_item, item, list, read_contents, stored, unpack,
 };
-use crate::mir::{ItemId, Pack, Reader, Result};
+use crate::c::record;
+use crate::mir::{Declaration, ItemId, Pack, Reader, Result};
 use std::collections::HashMap;
 
 /// The most bytes of hints. The library has some ten million, and a file that says it has more zeros than this is wrong.
@@ -60,13 +61,6 @@ pub fn read(file: &[u8]) -> Result<Bodies> {
             cold,
         })
     };
-    let declaration = |it: Item| {
-        Ok(Declared {
-            id: it.id,
-            declaration: unpack(it.packed).map_err(in_item(&it.name))?,
-            name: it.name,
-        })
-    };
     let main = parts.main;
     let name = parts.functions.iter().find(|it| it.id == main);
     let name = name.and_then(|it| it.name.strip_suffix("::main"));
@@ -90,7 +84,7 @@ pub fn read(file: &[u8]) -> Result<Bodies> {
         declarations: parts
             .declarations
             .into_iter()
-            .map(declaration)
+            .map(declared)
             .collect::<Result<_>>()?,
         roots: vec![main],
         // What an import is called by is in the MIR.
@@ -99,6 +93,34 @@ pub fn read(file: &[u8]) -> Result<Bodies> {
         checksum: 0,
         borrowing: Vec::new(),
     })
+}
+
+fn declared(it: Item) -> Result<Declared> {
+    Ok(Declared {
+        id: it.id,
+        declaration: unpack(it.packed).map_err(in_item(&it.name))?,
+        name: it.name,
+    })
+}
+
+/// The names of those functions of the program that the file has records of, which say how each crosses to C. The compiler adds one
+/// for each foreign function whose contract the verdict takes as an axiom. The theorems have none, so any other is a static that
+/// the source has made to look like one, and nothing was proved or assumed of the call that it would give. Nothing in the file
+/// tells them apart. So who takes the verdict for a proof has to compare these with its axioms.
+pub fn crossings(file: &[u8]) -> Result<Vec<String>> {
+    let parts = open(file)?;
+    let names: HashMap<_, _> = parts.functions.iter().map(|it| (it.id, &it.name)).collect();
+    let mut found = Vec::new();
+    for it in parts.declarations {
+        let it = declared(it)?;
+        if let Declaration::Static(own) = &it.declaration
+            && let Some((function, _)) = record::recorded(it.id, own)
+            && let Some(name) = names.get(&function)
+        {
+            found.push(name.to_string());
+        }
+    }
+    Ok(found)
 }
 
 /// Compares the MIR that was checked, byte for byte, with that of the build whose `.bodies` files the hints are from.

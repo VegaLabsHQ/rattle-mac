@@ -89,7 +89,7 @@
 - `rattle/compiler/cli/rattle/src/sources.rt`: C 함수를 부르지 않는 프로그램의 오류가 `--axiom` 도 말하게 한다.
 - `rattle/compiler/proving/prover/src/verdict/assuming.rt`: 가져온 함수마다 C 와의 경계 기록 (심볼, 헤더, 슬라이스인 매개변수) 을 MIR 에 넣는다. 정리에는 이 기록이 없으므로, 넣지 않으면 번역기가 어느 C 함수를 어떻게 부를지 알 수 없다.
 
-검증한 MIR 의 마지막 crate 에는 가져온 함수와 그 경계 기록이 함께 있다. 기록의 형식은 보통 MIR 의 것과 바이트까지 같다. 앞의 crate 에 같은 모양의 상수가 있으면 소스가 쓴 것이므로 경계 기록으로 읽지 않는다.
+검증한 MIR 의 마지막 crate 에는 가져온 함수와 그 경계 기록이 함께 있다. 기록의 형식은 보통 MIR 의 것과 바이트까지 같다. 앞의 crate 에 같은 모양의 상수가 있으면 소스가 쓴 것이다. 그래서 `vrc prove` 는 기록이 있는 함수가 공리 목록의 함수와 정확히 같지 않으면 거부한다.
 
 ### `0003-references-beside-bodies.patch`
 

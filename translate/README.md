@@ -13,7 +13,7 @@ translate programs [--target 이름] [--threads 수] [--keep-frames] <출력 폴
 
 함수의 속성만 바꾸는 옵션이 둘 있다. `sanitizer` 는 메모리 접근을 검사하는 코드를 LLVM 이 넣게 하고 (`sanitize_address`, `sanitize_thread`), 라이브러리로 부를 때만 (`vrc`) 쓸 수 있다. `keeps_frames` (`--keep-frames`) 는 함수가 마지막에 다른 함수를 부를 때 프레임을 남기게 한다 (`disable-tail-calls`). 이것이 없으면 결과를 그대로 돌려주는 마지막 호출이 부른 쪽의 프레임을 대신할 수 있다. 공식 컴파일러의 `-O3` 도 그렇게 한다. 결과로 다른 값을 계산하는 호출에는 이 옵션과 관계없이 `notail` 을 붙인다. 붙이지 않으면 LLVM 이 `f() ^ x` 같은 재귀를 값을 모으는 반복문으로 바꿔서, 스택 부족으로 끝나야 하는 프로그램이 끝나지 않는다.
 
-공식 `verdict --mir` 가 쓴 파일도 받는다. 그때는 그 파일 하나가 프로그램 전체다. 증명된 MIR 이 거기 있고, 함께 든 `.bodies` 의 내용은 힌트로만 쓴다 (`src/file/verdict.rs`).
+공식 `verdict --mir` 가 쓴 파일도 받는다. 그때는 그 파일 하나가 프로그램 전체다. 증명된 MIR 이 거기 있고, 함께 든 `.bodies` 의 내용은 힌트로만 쓴다 (`src/file/verdict.rs`). C 와의 경계 기록은 컴파일러가 공리마다 하나씩 넣은 것이어야 한다. 소스가 같은 모양의 정적 변수를 만들 수 있고 파일만으로는 구별할 수 없으므로, `vrc prove` 가 기록이 있는 함수 (`crossings`) 와 판정이 받은 공리가 같은지 확인한다.
 
 ## 거부하는 입력
 

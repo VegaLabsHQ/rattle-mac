@@ -4,14 +4,14 @@
 mod support;
 
 use std::collections::BTreeSet;
-use support::bodies::{Crate, checked_program, hints, runs, with_checksum};
+use support::bodies::{Crate, Crossing, checked_program, hints, runs, with_checksum};
 use support::build::Builder;
 use support::cases::all_cases;
-use support::encode::{constant, function, id, initial, ty};
+use support::encode::{constant, function, id, initial, term, ty};
 use support::split;
 use support::two::{Numbers, library, program};
 use support::wide::crate_of_all;
-use translate::file::verdict::{Comparison, compare};
+use translate::file::verdict::{Comparison, compare, crossings};
 
 /// The files of some crates as an ordinary build has them.
 fn files(crates: &[Crate]) -> Vec<Vec<u8>> {
@@ -191,6 +191,59 @@ fn a_file_with_a_right_checksum_is_still_checked() {
     assert!(with_runs(&many).contains("bytes of hints"));
     let longer = with_checksum([&own[..own.len() - 8], &[0]].concat());
     assert!(with_runs(&runs(&longer)).contains("1 bytes are left over"));
+}
+
+#[test]
+fn a_file_says_which_functions_have_a_record_of_how_they_cross_to_c() {
+    let mut library = Crate::new("system");
+    library.import("getpid", &[], ty::u8());
+    library.import("getppid", &[], ty::u8());
+    let mut calls = Crate::new("app");
+    let mut main = Builder::new(&[], ty::u8());
+    let number = main.call(ty::u8(), function(id("getpid"), &[]), &[]);
+    calls.function("main", main.give(number));
+    let file = checked(&[calls, library.clone()]);
+    let all = definitions("records-import", "app", std::slice::from_ref(&file));
+    assert!(all.iter().any(|text| text.contains("@getpid()")), "{all:?}");
+    assert_eq!(crossings(&file).unwrap(), ["getpid", "getppid"]);
+
+    // One of the source, for a function that the theorem is about. The crate has no other static, or some.
+    let forge = |to: &mut Crate, path: &str| {
+        let mut crossing = Crossing::import(path, &[], ty::u8());
+        crossing.symbol = Some("getpid".into());
+        let record = crossing.record();
+        let (_, function) = path.split_once("::").unwrap();
+        to.statics(
+            &format!("{function}::extern-crossing"),
+            &[term::array(ty::u8(), record.len() as u64)],
+            ty::term(0),
+            initial::string(ty::term(0), &record),
+            false,
+        );
+    };
+    let own = small("app", [false; 3], 9);
+    let mut among_others = own.clone();
+    forge(&mut among_others, "app::other");
+    let mut alone = Crate::new("low");
+    alone.function(
+        "main",
+        Builder::new(&[], ty::u8()).give(constant(ty::u8(), 0)),
+    );
+    forge(&mut alone, "low::main");
+    // Of a function that the program doesn't have, so no call gets it
+    let mut of_none = own.clone();
+    forge(&mut of_none, "app::none");
+    for (crates, expected) in [
+        (&[own.clone()][..], &[][..]),
+        (&[among_others.clone()], &["app::other"]),
+        (&[alone.clone()], &["low::main"]),
+        (&[own.clone(), alone.clone()], &["low::main"]),
+        (&[among_others, own], &["app::other"]),
+        (&[of_none], &[]),
+        (&[alone, library], &["low::main", "getpid", "getppid"]),
+    ] {
+        assert_eq!(crossings(&checked(crates)).unwrap(), expected);
+    }
 }
 
 #[test]

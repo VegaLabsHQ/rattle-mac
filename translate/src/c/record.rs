@@ -68,10 +68,14 @@ impl Crossing {
     }
 }
 
-/// The function that a constant is the record of, by the two ids. That of the constant is made of the function's.
-fn recorded(id: ItemId, bytes: &[u8]) -> Option<ItemId> {
+/// The function that a static is the record of, by their two ids, and the bytes of the record. The id of the static is made of the
+/// function's.
+pub fn recorded(id: ItemId, found: &Static) -> Option<(ItemId, &[u8])> {
+    let Constant::Aggregate(_, 0, Constants::Bytes(bytes)) = &found.initial else {
+        return None;
+    };
     let function = ItemId(u64::from_le_bytes(*bytes.first_chunk()?));
-    (function.child("extern-crossing") == id).then_some(function)
+    (function.child("extern-crossing") == id).then_some((function, bytes))
 }
 
 /// The id by which the body of the function with this path calls C.
@@ -98,8 +102,7 @@ impl Border {
     ) -> Result<Self, Vec<String>> {
         let (mut border, mut problems) = (Border::default(), Vec::new());
         for (id, found) in statics {
-            if let Constant::Aggregate(_, 0, Constants::Bytes(bytes)) = &found.initial
-                && let Some(function) = recorded(id, bytes)
+            if let Some((function, bytes)) = recorded(id, found)
                 && let Some(path) = path_of(function)
             {
                 match Crossing::read(bytes, path) {

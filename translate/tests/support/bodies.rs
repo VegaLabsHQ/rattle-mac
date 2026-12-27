@@ -20,6 +20,8 @@ pub struct Crate {
     checked: Vec<Vec<u8>>,
     declarations: Vec<Vec<u8>>,
     foreign: Vec<String>,
+    /// The ids of the functions that call C, and of all records
+    crossed: Vec<u64>,
     linked: Vec<Vec<u8>>,
 }
 
@@ -322,6 +324,7 @@ impl Crate {
             checked: Vec::new(),
             declarations: Vec::new(),
             foreign: Vec::new(),
+            crossed: Vec::new(),
             linked: Vec::new(),
         }
     }
@@ -480,6 +483,7 @@ impl Crate {
         };
         self.add_function(&crossing.path, &forwarder);
         self.foreign.push(format!("{}::adapter", crossing.path));
+        self.crossed.push(id(&crossing.path));
         adapter
     }
 
@@ -487,13 +491,9 @@ impl Crate {
     pub fn record(&mut self, path: &str, record: &[u8]) -> u64 {
         let terms = [term::array(ty::u8(), record.len() as u64)];
         let initial = initial::string(ty::term(0), record);
-        self.static_at(
-            &format!("{path}::extern-crossing"),
-            &terms,
-            ty::term(0),
-            initial,
-            false,
-        )
+        let path = format!("{path}::extern-crossing");
+        self.crossed.push(id(&path));
+        self.static_at(&path, &terms, ty::term(0), initial, false)
     }
 
     /// The same crate, whose file lists all that it has in the other order.
@@ -618,17 +618,34 @@ pub fn runs(bytes: &[u8]) -> Vec<u8> {
     out
 }
 
-/// The file of a program that `verdict` has checked, whose `main` is in the first of these crates. It has these runs of hints.
+/// The file of a program that `verdict` has checked, whose `main` is in the first of these crates. It has these runs of hints. After
+/// all crates it has the functions that call C, and their records.
 pub fn checked_program(crates: &[Crate], runs: &[u8]) -> Vec<u8> {
     let first = &crates[0];
     let mut out = first.max_type_depth.to_le_bytes().to_vec();
     out.extend_from_slice(&first.id("main").to_le_bytes());
-    (crates.len() as u32).put(&mut out);
+    let mut units = Vec::new();
+    let mut imports = [Vec::new(), Vec::new()];
     for it in crates {
-        for items in [&it.checked, &it.declarations] {
-            (items.len() as u32).put(&mut out);
-            out.extend(items.concat());
+        let is_own = |item: &Vec<u8>| {
+            let id = item.first_chunk().map(|id| u64::from_le_bytes(*id));
+            !id.is_some_and(|id| it.crossed.contains(&id))
+        };
+        units.push([&it.checked, &it.declarations].map(|items| {
+            let own = items.iter().filter(|item| is_own(item));
+            own.cloned().collect::<Vec<_>>()
+        }));
+        for (all, items) in imports.iter_mut().zip([&it.checked, &it.declarations]) {
+            all.extend(items.iter().filter(|item| !is_own(item)).cloned());
         }
+    }
+    if imports.iter().any(|items| !items.is_empty()) {
+        units.push(imports);
+    }
+    (units.len() as u32).put(&mut out);
+    for items in units.iter().flatten() {
+        (items.len() as u32).put(&mut out);
+        out.extend(items.concat());
     }
     out.extend_from_slice(runs);
     with_checksum(out)
