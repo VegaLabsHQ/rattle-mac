@@ -79,7 +79,7 @@ async function checkPipe(): Promise<Counts> {
   const [slots, stale] = (await capture(await build({ name: 'pipe' }), [rounds])).trim().split(' ').map(Number);
   const [, seen] = (await capture(await build({ name: 'pipe', features: ['swapped'] }), [rounds])).trim().split(' ').map(Number);
   if (!(slots !== undefined && slots > 0) || stale !== 0) throw new Error(`${stale} of ${slots} slots were stale`);
-  if (!(seen !== undefined && seen > 0)) throw new Error('the control, which tells of its data before it writes them, never went wrong');
+  if (seen === undefined || seen !== slots) throw new Error(`the control, which tells of its data before it writes them, found ${seen} of ${slots} slots stale, and not all`);
   return { slots, 'stale in the control': seen };
 }
 

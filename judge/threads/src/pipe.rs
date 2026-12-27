@@ -71,15 +71,18 @@ fn run() {
             let mut byte = [0u8];
             for round in 1..=rounds {
                 if cfg!(feature = "swapped") {
+                    // It writes only after the other has read. If it wrote right after telling, the other would nearly always wake up
+                    // too late to find anything stale.
                     tells_writes.write_all(&byte).expect("the pipe is open");
+                    hears_reads.read_exact(&mut byte).expect("the pipe is open");
                     shared.write(round);
                     shared.written.0.store(round, WRITES);
                 } else {
                     shared.write(round);
                     shared.written.0.store(round, WRITES);
                     tells_writes.write_all(&byte).expect("the pipe is open");
+                    hears_reads.read_exact(&mut byte).expect("the pipe is open");
                 }
-                hears_reads.read_exact(&mut byte).expect("the pipe is open");
                 shared.written.0.load(READS);
             }
         });
