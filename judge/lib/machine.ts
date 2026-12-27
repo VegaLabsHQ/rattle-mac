@@ -181,7 +181,7 @@ export function runBatches(run: LongRun, machine: Machine = THIS_MACHINE): Promi
       await mayStart();
       const [output, errors] = [join(outputs, `${id}.out`), join(outputs, `${id}.err`)];
       const end = await runProcess({ command: [...politely, ...command], prefix: [], cwd, seconds, output, errors });
-      const { outcome, isGiven } = readOutcome(end, output);
+      const { outcome, isGiven } = readOutcome(end, output, errors);
       // One that something else ended, such as a restart, runs again next time.
       if (isGiven) appendFileSync(record, recordLine(id, { outcome, seconds: end.seconds, usage: end.usage }));
       if (end.usage !== null && end.usage.bytes > bytes) console.log(`${name}: the batch ${id} took ${end.usage.bytes / 1e9} GB, and it may take ${bytes / 1e9} GB`);

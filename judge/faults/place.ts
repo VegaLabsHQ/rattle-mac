@@ -271,7 +271,7 @@ export class Place {
       if (isOverLimit) return climbed('limit', `it took longer than ${Math.round(seconds)} s`);
       if (status === ENDED_BY_GUARD) return climbed('limit', lastLines(errors, 1)[0] ?? '');
       if (status === 0) return climbed('pass', '');
-      const { outcome, isGiven } = readOutcome({ status: status ?? null, isOverLimit, isOverMemory: false, seconds: took, groupBytes: 0, usage: null }, output);
+      const { outcome, isGiven } = readOutcome({ status: status ?? null, isOverLimit, isOverMemory: false, seconds: took, groupBytes: 0, usage: null }, output, errors);
       return climbed('wrong', isGiven && outcome.result !== 'pass' ? outcome.reason : findReason(readFileSync(output, 'utf8'), readFileSync(errors, 'utf8')));
     } finally {
       for (const file of files) closeSync(file);

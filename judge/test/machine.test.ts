@@ -12,6 +12,7 @@ import { isStillRunning, lockOwner, readLock, removeLeftLock, startOf, takeLock 
 import { runText } from '../../chain/lib/run.ts';
 import { type Batch, endedBatches, type LongRun, type Machine, readPauseLocks, runBatches, THIS_MACHINE, whyPaused, withHeavyPrefix } from '../lib/machine.ts';
 import { runProcess } from '../lib/process.ts';
+import { readOutcome } from '../lib/result.ts';
 import { PASS, readPid, until } from './lib/fakes.ts';
 
 const work = mkdtempSync(join(tmpdir(), 'vega-machine-test-'));
@@ -232,6 +233,28 @@ test('a run goes on with the batches that have not ended, and starts over with a
   await runBatches({ ...run, key: 'key 2' }, machine);
   assert.deepEqual(log().slice(4), ['a', 'b', 'c']);
   assert.equal(endedBatches(run.record, run.key).size, 0);
+});
+
+test('the reason of a batch that gave no result has its error, without the place in the source', async () => {
+  const cases: readonly (readonly [string, readonly string[], string])[] = [
+    ['throws', [process.execPath, '-e', "console.log('begun'); throw new TypeError('no tool\\nended with exit code 101: no room')"], 'it wrote "TypeError: no tool\\nended with exit code 101: no room", and then it ended with exit code 1'],
+    ['tells', ['/bin/sh', '-c', "echo 'warning: old' >&2; echo 'error: no such file' >&2; exit 3"], 'it wrote "error: no such file", and then it ended with exit code 3'],
+    ['mutters', ['/bin/sh', '-c', "echo 'one' >&2; echo 'two' >&2; exit 4"], 'it wrote "two", and then it ended with exit code 4'],
+    ['raves', ['/bin/sh', '-c', `printf 'a%.0s' $(seq 3000) >&2; printf 'b%.0s' $(seq 3000) >&2; exit 6`], `it wrote "${'a'.repeat(1000)} [...] ${'b'.repeat(1000)}", and then it ended with exit code 6`],
+    ['is silent', ['/bin/sh', '-c', 'exit 5'], 'it ended with exit code 5'],
+  ];
+  for (const [id, command, reason] of cases) {
+    const outcome = await runBatches({ ...fakeRun({}).run, batches: [{ id, command }] }, fakeMachine());
+    assert.deepEqual(outcome, { result: 'fail', reason: `1 of 1 batches did not pass. The first is ${id}: ${reason} and gave no result`, counts: { batches: 1 } });
+  }
+});
+
+test('the reason of a program that took too much memory says so', async () => {
+  const [output, errors] = [join(work, 'large.out'), join(work, 'large.err')];
+  const command = [process.execPath, '-e', 'const held = Buffer.alloc(1.5e8, 1); setTimeout(() => held.length, 60000);'];
+  const { outcome, isGiven } = readOutcome(await runProcess({ command, prefix: [], cwd: work, seconds: 60, bytes: 1e8, output, errors }), output, errors);
+  assert.equal(isGiven, false);
+  assert.match(outcome.result === 'pass' ? '' : outcome.reason, /^it took more memory than its limit and was ended at 0\.[1-9] GB$/);
 });
 
 test('a batch has a limit of time and one of memory, and as many run at once as there is memory and room for', async () => {

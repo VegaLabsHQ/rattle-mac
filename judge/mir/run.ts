@@ -52,7 +52,7 @@ async function judgeAll(ranges: readonly Range[], ways: readonly Way[], jobs: nu
   await inParallel(batches, jobs, async (range) => {
     const [output, errors] = [join(outputs, `${describeRange(range)}.out`), join(outputs, `${describeRange(range)}.err`)];
     const ended = await runProcess({ command: batchCommand(range, ways), prefix: [], cwd: REPOSITORY, seconds: BATCH_SECONDS, output, errors });
-    const { outcome } = readOutcome(ended, output);
+    const { outcome } = readOutcome(ended, output, errors);
     for (const [name, count] of Object.entries(outcome.counts)) counts[name] = (counts[name] ?? 0) + count;
     if (outcome.result === 'pass') return;
     problems.push(outcome.reason);

@@ -148,7 +148,7 @@ async function judgeAll(range: Range, jobs: number): Promise<Outcome> {
   await inParallel(splitRanges([range], AT_ONCE), jobs, async (seeds) => {
     const [output, errors] = [join(outputs, `${describeRange(seeds)}.out`), join(outputs, `${describeRange(seeds)}.err`)];
     const command = [process.execPath, join(import.meta.dirname, 'run.ts'), '--seeds', describeRange(seeds)];
-    const { outcome } = readOutcome(await runProcess({ command, prefix: [], cwd: REPOSITORY, seconds: BATCH_SECONDS, bytes: BATCH_BYTES, output, errors }), output);
+    const { outcome } = readOutcome(await runProcess({ command, prefix: [], cwd: REPOSITORY, seconds: BATCH_SECONDS, bytes: BATCH_BYTES, output, errors }), output, errors);
     for (const [name, count] of Object.entries(outcome.counts)) counts[name] = (counts[name] ?? 0) + count;
     if (outcome.result === 'pass') return;
     reasons.push(outcome.reason);

@@ -98,7 +98,7 @@ async function judge(item: Item, tools: string): Promise<Row> {
     return { id, outcome: { result: 'not-run', reason, counts: {} }, isStored: false, seconds: 0, usage: null };
   }
   const ended = await runItem(item);
-  const row = { id, outcome: readOutcome(ended, outputsOf(item).output).outcome, isStored: false, seconds: ended.seconds, usage: ended.usage };
+  const row = { id, outcome: readOutcome(ended, outputsOf(item).output, outputsOf(item).errors).outcome, isStored: false, seconds: ended.seconds, usage: ended.usage };
   writeWhole(lastTimeFile(item), String(ended.seconds));
   // If someone has changed an input meanwhile, nobody knows which one the item has read.
   if (row.outcome.result === 'pass' && itemKey(repository, item, tier, tools) === key) writeWhole(pass, `${JSON.stringify(rowObject(row))}\n`);
