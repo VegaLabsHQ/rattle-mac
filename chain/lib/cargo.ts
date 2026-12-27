@@ -1,5 +1,6 @@
 /* Builds the programs of this repository that are written in Rust. */
-import { join } from 'node:path';
+import { mkdirSync } from 'node:fs';
+import { basename, join } from 'node:path';
 import { run } from './run.ts';
 
 const REPOSITORY = join(import.meta.dirname, '../..');
@@ -7,12 +8,39 @@ const REPOSITORY = join(import.meta.dirname, '../..');
 /** The packages that have a program of the same name. */
 export type RustProgram = 'translate' | 'vrc';
 
-const built = new Set<RustProgram>();
+/** What to build with `cargo`. */
+export interface RustBuild {
+  /** The program, as a path in the folder `release` */
+  readonly file: string;
+  /** What tells `cargo build` to build it */
+  readonly options: readonly string[];
+  /** The folder that has the workspace. Without one it is this worktree */
+  readonly repository?: string;
+  /** Where `cargo` keeps what it has built. Without one it is `target` in the workspace */
+  readonly target?: string;
+}
+
+/** Runs a command that builds a program, and then puts a copy into its place unless the same is there already. */
+const BUILD = 'new=$1; place=$2; shift 2; "$@" || exit; cmp -s "$new" "$place" || { cp -c "$new" "$place.partial" && mv "$place.partial" "$place"; }';
+
+/** Builds a program and gives its path. Many processes may do this at once, while others start the program. On macOS each `cargo build` deletes
+ * the program and copies it again, also if nothing has changed. Whoever starts it at that moment finds no file, or macOS finds none when it
+ * checks the new program, and kills it. So all start a copy that only a changed program replaces. */
+export function buildRust({ file, options, repository = REPOSITORY, target = join(repository, 'target') }: RustBuild): string {
+  const programs = join(target, 'programs');
+  const program = join(programs, basename(file));
+  mkdirSync(programs, { recursive: true });
+  const cargo = ['cargo', 'build', '--quiet', '--release', '--locked', ...options, '--manifest-path', join(repository, 'Cargo.toml'), '--target-dir', target];
+  // The next one must not delete the program while this one copies it. The system frees `lockf` however its process ends.
+  run('/usr/bin/lockf', ['-k', join(programs, 'lock'), '/bin/sh', '-c', BUILD, 'sh', join(target, 'release', file), program, ...cargo]);
+  return program;
+}
+
+const built = new Map<RustProgram, string>();
 
 /** Builds a program from this worktree, once in this process, and gives its path. */
 export function ensureProgram(name: RustProgram): string {
-  const target = join(REPOSITORY, 'target');
-  if (!built.has(name)) run('cargo', ['build', '--quiet', '--release', '--locked', '--package', name, '--manifest-path', join(REPOSITORY, 'Cargo.toml'), '--target-dir', target]);
-  built.add(name);
-  return join(target, 'release', name);
+  const program = built.get(name) ?? buildRust({ file: name, options: ['--package', name] });
+  built.set(name, program);
+  return program;
 }

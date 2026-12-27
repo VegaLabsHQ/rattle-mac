@@ -2,10 +2,10 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { type CrateSources, crateSources, officialCrates } from '../../../chain/crates.ts';
+import { buildRust } from '../../../chain/lib/cargo.ts';
 import { compileModules, compileRuntimeNow, type Level, linkProgram } from '../../../chain/lib/clang.ts';
 import { applyPatch, cloneFolder } from '../../../chain/lib/folder.ts';
 import { runMeasured } from '../../../chain/lib/measure.ts';
-import { run } from '../../../chain/lib/run.ts';
 import { sha256 } from '../../../chain/lib/sha256.ts';
 import { ensureTranslator, translateModules } from '../../../chain/lib/translator.ts';
 import { buildOfficial } from '../../../chain/native.ts';
@@ -140,9 +140,7 @@ let shrink: string | undefined;
 
 /** Builds the program that makes smaller programs of one, once in this process, and gives its path. */
 export function ensureShrink(): string {
-  const target = join(REPOSITORY, 'target');
-  if (shrink === undefined) run('cargo', ['build', '--quiet', '--release', '--locked', '--package', 'translate', '--example', 'shrink', '--manifest-path', join(REPOSITORY, 'Cargo.toml'), '--target-dir', target]);
-  shrink = join(target, 'release/examples/shrink');
+  shrink ??= buildRust({ file: 'examples/shrink', options: ['--package', 'translate', '--example', 'shrink'] });
   return shrink;
 }
 

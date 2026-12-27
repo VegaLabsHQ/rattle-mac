@@ -3,7 +3,8 @@ import { execFile } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
-import { run, runText } from '../../../chain/lib/run.ts';
+import { buildRust } from '../../../chain/lib/cargo.ts';
+import { runText } from '../../../chain/lib/run.ts';
 import { DEVELOPMENT_TOOLCHAIN, developmentVrc } from '../../../chain/toolchain.ts';
 import { readPins } from '../../../pins/pins.ts';
 import { buildProgram, type LEVELS } from '../../lib/build.ts';
@@ -34,11 +35,10 @@ export interface Request {
 export function weakVrc(): string {
   // This brings the rest of the toolchain up to date.
   developmentVrc();
-  const target = join(REPOSITORY, 'target/weak-atomics');
-  run('cargo', ['build', '--quiet', '--release', '--locked', '--package', 'vrc', '--features', 'weak-atomics', '--manifest-path', join(REPOSITORY, 'Cargo.toml'), '--target-dir', target]);
+  const built = buildRust({ file: 'vrc', options: ['--package', 'vrc', '--features', 'weak-atomics'], target: join(REPOSITORY, 'target/weak-atomics') });
   mkdirSync(join(WEAK, 'bin'), { recursive: true });
   for (const part of ['runtime', 'library', 'harness', 'bin/rattle']) if (!existsSync(join(WEAK, part))) symlinkSync(join(DEVELOPMENT_TOOLCHAIN, part), join(WEAK, part));
-  const [built, vrc] = [join(target, 'release/vrc'), join(WEAK, 'bin/vrc')];
+  const vrc = join(WEAK, 'bin/vrc');
   if (!existsSync(vrc) || !readFileSync(vrc).equals(readFileSync(built))) {
     const partial = `${vrc}.partial-${process.pid}`;
     copyFileSync(built, partial);

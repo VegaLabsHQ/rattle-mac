@@ -1,7 +1,7 @@
 /* Faults that are put into copies of the translator, to see whether the judge finds them and how small it makes their programs. */
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { run } from '../../../chain/lib/run.ts';
+import { buildRust } from '../../../chain/lib/cargo.ts';
 import { failure, type Outcome } from '../../lib/result.ts';
 import { REPOSITORY } from '../../lib/steps.ts';
 import { reduce } from '../reduce.ts';
@@ -65,8 +65,7 @@ export function buildFaulty(fault: Fault): string {
   overlay(REPOSITORY, copy, ['translate']);
   const file = join(copy, fault.file);
   writeFileSync(file, withFault(readFileSync(file, 'utf8'), fault));
-  run('cargo', ['build', '--quiet', '--release', '--locked', '--package', 'translate', '--manifest-path', join(copy, 'Cargo.toml'), '--target-dir', target]);
-  return join(target, 'release/translate');
+  return buildRust({ file: 'translate', options: ['--package', 'translate'], repository: copy, target });
 }
 
 /** Finds the first program that goes wrong with these tools, and makes it small. Gives its size, or nothing if there is none. */
