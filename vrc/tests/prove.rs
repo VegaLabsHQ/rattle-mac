@@ -8,7 +8,7 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
-use support::bodies::{Crate, checked_program, hints, runs};
+use support::bodies::{Crate, Crossing, checked_program, hints, runs};
 use support::build::Builder;
 use support::encode::{constant, ty};
 use support::{Fake, Unsealed, build_command, crate_value, errors_of, json_of, until, write};
@@ -134,6 +134,11 @@ logic(name = "linux_logic", base = ":logic", libraries = {"//logic/linux/host": 
             .arg("-mmacosx-version-min=14.4");
         build_command(clang.arg("-c").arg(source).arg("-o").arg(object));
 
+        for (name, _) in crates {
+            // Not each test has MIR to say something of, but `vrc` reads all.
+            let file = Crate::new(name).file();
+            write(&fake.sources(name).join(format!("{name}.bodies")), file);
+        }
         let own = Home { fake, folder };
         own.give(5, 5);
         own.program(
@@ -1077,6 +1082,257 @@ fn prove_builds_the_program_of_the_mir_that_was_checked() {
     assert!(said.contains("it changed since it was written"), "{said}");
 }
 
+/// What the compiler says of the axioms of a verdict: these functions of `app`, with their contracts.
+fn axioms(functions: &[(&str, &str)]) -> String {
+    let each = functions.iter().map(|(name, contract)| {
+        format!("axiom app::{name}, of the symbol `{name}`\n    // Its type is `fn() -> i32`.\n    safe fn {name}() -> i32\n        ensures {{ {contract} }};\n\n")
+    });
+    let each: String = each.collect();
+    format!("this verdict is conditional\n\n{each}No theorem covers the executable.\n")
+}
+
+/// The file of a program with these functions of macOS, which it doesn't call.
+fn with_imports(names: &[&str]) -> Vec<u8> {
+    let mut own = app(5);
+    for name in names {
+        let mut crossing = Crossing::import(&format!("app::{name}"), &[], ty::u8());
+        crossing.symbol = Some(name.to_string());
+        own.cross(&crossing);
+    }
+    checked_program(&[own], &runs(&hints(&[app(5)])))
+}
+
+/// A program with a verdict that takes axioms.
+fn with_axioms(name: &str, paths: &[&str], list: &str) -> Home {
+    let home = Home::with_library(name, &[("app", &["core"])]);
+    home.set_crates("app", &[crate_value("app", &["core"], &[])], paths);
+    write(&home.proofs().join("given.axioms"), list);
+    home
+}
+
+#[test]
+fn prove_takes_only_the_axioms_that_someone_has_accepted() {
+    let first = axioms(&[("getpid", "a")]);
+    let home = with_axioms("axioms", &["app::getpid", "app::clock::*"], &first);
+    home.give_file(&with_imports(&["getpid"]));
+    let _unsealed = Unsealed(&home.fake.folder);
+    let file = home.fake.manifest().with_file_name("axioms.txt");
+    let program = home.fake.folder.join("program/build/proved/app");
+    let refused = |words: &[&str]| {
+        let output = home.prove(&[&["--program", "app"], words].concat());
+        assert_eq!(output.status.code(), Some(1));
+        assert_eq!(said(&output), "", "it claims nothing");
+        errors_of(&output)
+    };
+
+    // Without a file, all of the list is new.
+    let new = refused(&[]);
+    for line in first.lines() {
+        assert!(new.contains(&format!("\n+{line}\n")), "{new}");
+    }
+    assert!(new.contains("other axioms than axioms.txt has, so it doesn't count"));
+    assert!(!file.exists() && !program.exists());
+    let words = home.words("verdict", "app");
+    assert!(
+        words.contains(" --mir --axiom app::getpid --axiom app::clock::* "),
+        "{words}"
+    );
+    assert!(!home.words("theorem", "app").contains("--axiom"));
+
+    // To write the file is no success, even if there is nothing to write.
+    home.fake.forget();
+    let accepted = refused(&["--accept"]);
+    assert!(accepted.contains("axioms.txt has the axioms of this verdict now. Read each of them"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), first);
+    let again = refused(&["--accept"]);
+    assert!(
+        again.contains("axioms.txt had the axioms of this verdict before"),
+        "{again}"
+    );
+    assert!(!program.exists());
+
+    let output = home.succeed(&["--program", "app"]);
+    assert_eq!(home.steps(), Vec::<String>::new());
+    assert!(
+        said(&output).contains(
+            "this is only true if the contracts of these foreign functions are, which axioms.txt has: app::getpid\n\
+             program `app`: proved to MIR; tested below it"
+        ),
+        "{}",
+        said(&output)
+    );
+    assert!(program.exists());
+
+    // Another contract, and one more function
+    let second = axioms(&[("getpid", "b"), ("getppid", "c")]);
+    write(&home.proofs().join("given.axioms"), &second);
+    fs::remove_file(home.proofs().join("app.verdict.axioms")).unwrap();
+    let changed = refused(&[]);
+    assert_eq!(
+        home.steps(),
+        ["verdict app"],
+        "its list is a part of what it gives"
+    );
+    for line in [
+        "-        ensures { a };",
+        "+        ensures { b };",
+        "+axiom app::getppid, of the symbol `getppid`",
+    ] {
+        assert!(changed.contains(&format!("\n{line}\n")), "{changed}");
+    }
+    assert!(!changed.contains("\n+axiom app::getpid,"), "{changed}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), first);
+
+    // Without foreign functions there is nothing to accept.
+    fs::remove_file(home.proofs().join("given.axioms")).unwrap();
+    home.give(5, 5);
+    home.set_crates("app", &[crate_value("app", &["core"], &[])], &[]);
+    let old = refused(&[]);
+    assert!(
+        old.contains("\n-axiom app::getpid, of the symbol `getpid`\n"),
+        "{old}"
+    );
+    assert!(
+        refused(&["--accept"]).contains("axioms.txt is gone, since this verdict takes no axioms")
+    );
+    assert!(!file.exists());
+    let output = said(&home.succeed(&["--program", "app"]));
+    assert!(
+        output.starts_with("program `app`: proved to MIR"),
+        "{output}"
+    );
+}
+
+#[test]
+fn prove_refuses_a_program_that_calls_c_by_what_is_no_axiom() {
+    let list = axioms(&[("getpid", "a"), ("getppid", "b")]);
+    let home = with_axioms("calls", &["app"], &list);
+    let _unsealed = Unsealed(&home.fake.folder);
+    let program = home.fake.folder.join("program/build/proved/app");
+    write(&home.fake.manifest().with_file_name("axioms.txt"), &list);
+    let refused = |names: &[&str]| {
+        home.give_file(&with_imports(names));
+        let said = home.refused(1, &["--program", "app"]);
+        assert!(!program.exists());
+        said
+    };
+    let forged = |name: &str| {
+        format!(
+            "error: the source has a static that is like the compiler's record of how `app::{name}` crosses to C."
+        )
+    };
+    let more = refused(&["getppid", "write", "getpid", "abort"]);
+    let places = ["abort", "write"].map(|name| more.find(&forged(name)));
+    assert!(places[0].is_some() && places[0] < places[1], "{more}");
+    assert_eq!(more.matches("error: ").count(), 2, "{more}");
+    // The same function twice, as the axiom says it only once
+    let twice = refused(&["getppid", "getpid", "getpid"]);
+    assert!(twice.contains(&forged("getpid")), "{twice}");
+    let fewer = refused(&["getppid"]);
+    assert!(
+        fewer.contains("the contract of `app::getpid` is an axiom of this verdict, but its MIR doesn't say how to call that"),
+        "{fewer}"
+    );
+    home.give_file(&with_imports(&["getppid", "getpid"]));
+    home.succeed(&["--program", "app"]);
+
+    // Without axioms, a verdict claims the most.
+    fs::remove_file(&program).unwrap();
+    fs::remove_file(home.fake.manifest().with_file_name("axioms.txt")).unwrap();
+    home.set_crates("app", &[crate_value("app", &["core"], &[])], &[]);
+    let none = refused(&["getpid"]);
+    assert!(none.contains(&forged("getpid")), "{none}");
+}
+
+#[test]
+fn prove_says_where_a_function_is_that_a_verdict_refuses() {
+    let home = with_axioms("refused-functions", &["app::getpid"], "");
+    let _unsealed = Unsealed(&home.fake.folder);
+    let source = home.fake.sources("app");
+    write(
+        &source.join("ffi.rs"),
+        "// fn callback() {}\nfn callback() {}\npub extern \"C\" fn callback() {}\nunsafe extern \"C\" {\n    safe fn getppid();\n    safe fn twice();\n}\nfn twice() {}\n",
+    );
+    // No module, so the compiler doesn't read it.
+    write(&source.join("latin.rs"), b"fn callback() {} // \xff");
+    let errors = [
+        "a proved program with foreign code can't have `app::ffi::callback`, since foreign code may call it, and more",
+        "a proved program with foreign code can't have `core::ExternFn`, since a pointer to a C function has no contract",
+        // There is no blank line between those of this kind.
+        "the program takes the contract of `app::ffi::getppid` as an axiom, and no `--axiom` allows that\nerror: the program takes \
+         the contract of `app::ffi::getpid` as an axiom, and no `--axiom` allows that",
+        "the program needs `app::twice`, which is foreign or which its crate's theorem leaves out\n    more advice",
+        "the program needs `app::made_by_a_macro`, which is foreign or which its crate's theorem leaves out",
+        "something else is wrong with `app::twice`",
+    ];
+    let errors: String = errors
+        .iter()
+        .map(|error| format!("error: {error}\n\n"))
+        .collect();
+    let hook = home.proofs().join("verdict.sh");
+    let script = format!("cat >&2 <<'END'\n{errors}found 7 errors\nEND\nexit 1");
+    write(&hook, script);
+    let ffi = source.strip_prefix(home.fake.manifest().parent().unwrap());
+    let ffi = ffi.unwrap().join("ffi.rs").display().to_string();
+    let advice = |name: &str| {
+        format!(
+            "note: if it is foreign and its contract is true, add `{name}` to `axioms` in the manifest. Nothing checks such a contract\n"
+        )
+    };
+    let expected = [
+        format!("callback`, since foreign code may call it, and more\n  --> {ffi}:3:19\n\n"),
+        "a pointer to a C function has no contract\n\n".to_string(),
+        format!(
+            "`app::ffi::getppid` as an axiom, and no `--axiom` allows that\n  --> {ffi}:5:13\n{}error: ",
+            advice("app::ffi::getppid")
+        ),
+        format!(
+            "`app::ffi::getpid` as an axiom, and no `--axiom` allows that\n{}\n",
+            advice("app::ffi::getpid")
+        ),
+        format!(
+            "leaves out\n    more advice\n  --> {ffi}:6:13\nnote: or at {ffi}:8:4\n{}\n",
+            advice("app::twice")
+        ),
+        format!("leaves out\n{}\n", advice("app::made_by_a_macro")),
+        "something else is wrong with `app::twice`\n\nfound 7 errors".to_string(),
+    ];
+    let said = home.refused(1, &["--program", "app"]);
+    for part in &expected {
+        assert!(said.contains(part), "{part}{said}");
+    }
+
+    let output = home.prove(&["--program", "app", "--json"]);
+    let lines = json_of(&output);
+    assert_eq!(lines.len(), 7);
+    let field = |line: usize, name: &str| lines[line].get(name).cloned();
+    assert_eq!(field(0, "file"), Some(text(&ffi)));
+    assert_eq!(field(0, "line"), Some(Value::Number(3.0)));
+    assert_eq!(field(1, "file"), Some(Value::Null));
+    assert_eq!(field(2, "line"), Some(Value::Number(5.0)));
+    assert_eq!(field(3, "file"), Some(Value::Null));
+    let Some(Value::Text(message)) = field(2, "message") else {
+        panic!("it has a message");
+    };
+    assert!(
+        message.ends_with(advice("app::ffi::getppid").trim_end()),
+        "{message}"
+    );
+}
+
+#[test]
+fn prove_says_which_foreign_contracts_the_theorem_of_a_crate_takes() {
+    let home = Home::with_library("foreign-crate", &[("low", &["core"]), ("app", &["low"])]);
+    let _unsealed = Unsealed(&home.fake.folder);
+    let mut low = Crate::new("low");
+    low.import("low::getpid", &[], ty::u8());
+    write(&home.fake.sources("low").join("low.bodies"), low.file());
+    let taken =
+        "this takes the contracts of these foreign functions, which nothing checks: low::getpid\n";
+    assert!(said(&home.succeed(&["low"])).starts_with(taken));
+    assert!(!said(&home.succeed(&["app"])).contains("foreign"));
+}
+
 #[test]
 fn prove_works_on_a_copy_of_the_library_that_is_whole() {
     let home = Home::with_library("copy", &[("app", &["core"])]);
@@ -1123,7 +1379,7 @@ fn prove_finds_the_proofs_of_a_release_beside_its_compiler() {
 fn prove_refuses_what_it_can_not_do() {
     let home = Home::new("refused", CHAIN);
     let _unsealed = Unsealed(&home.fake.folder);
-    let cases: [(&[&str], &str); 8] = [
+    let cases: [(&[&str], &str); 9] = [
         (
             &[],
             "it needs the name of a crate, `--program NAME` or `--library`",
@@ -1133,6 +1389,10 @@ fn prove_refuses_what_it_can_not_do() {
         (
             &["app", "--compare"],
             "`--compare` goes only with `--program`",
+        ),
+        (
+            &["app", "--accept"],
+            "`--accept` goes only with `--program`",
         ),
         (&["app", "--again"], "`--again` goes only with `--library`"),
         (
@@ -1169,11 +1429,11 @@ fn prove_refuses_what_it_can_not_do() {
     home.set_crates(
         "app",
         &[crate_value("app", &["core"], &[])],
-        &["app::ffi::*"],
+        &["app::ffi::*", "Prim.Axiom.lem"],
     );
     let said = home.refused(1, &["--program", "app"]);
     assert!(
-        said.contains("`axioms` has `app::ffi::*`, but this vrc can't take"),
+        said.contains("`axioms` has `Prim.Axiom.lem`, which is an axiom of the logic"),
         "{said}"
     );
     home.set_crates("app", &[crate_value("app", &["core"], &[])], &[]);

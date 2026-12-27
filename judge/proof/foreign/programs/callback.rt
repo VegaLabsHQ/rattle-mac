@@ -1,0 +1,12 @@
+//! Has a function that C could call.
+
+use system::{clock, process_id};
+
+extern "C" fn callback(id: i32) -> i32 {
+    id
+}
+
+#[unconfined]
+fn main() {
+    println!("{} {}", callback(process_id()), clock::nanoseconds(clock::MONOTONIC_RAW));
+}

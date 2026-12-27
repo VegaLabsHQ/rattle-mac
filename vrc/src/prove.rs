@@ -1,5 +1,6 @@
 //! `vrc prove`: checks the proofs of crates and of programs. `PROVE.md` says what that means.
 
+mod axioms;
 mod build_file;
 mod child;
 mod heavy;
@@ -8,9 +9,11 @@ mod judged;
 mod library;
 mod official;
 mod program;
+mod refused;
 mod steps;
 
 use crate::build::{clang, outputs_of, place};
+use axioms::Lists;
 use heavy::Machine;
 use library::Library;
 use program::Proofs;
@@ -18,7 +21,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::Instant;
-use steps::Runner;
+use steps::{Runner, beside};
 use vrc::compile::Failure;
 use vrc::files::cannot;
 use vrc::link::{Inputs, install};
@@ -34,6 +37,7 @@ const LIBRARY: &str = "--library";
 const AGAIN: &str = "--again";
 const PROGRAM: &str = "--program";
 const COMPARE: &str = "--compare";
+const ACCEPT: &str = "--accept";
 const RELEASE: &str = "--release";
 const OUT: &str = "--out";
 
@@ -45,6 +49,8 @@ prove   check proofs down to MIR. What is below that is tested, and not proved
     --compare        also compare that MIR with what `build` makes, and fail if any of it differs
     --release        optimize the program for a release
     --out FILE       where the program goes (default: build/proved/NAME beside the manifest)
+    --accept         only write the foreign contracts that it takes to axioms.txt beside the manifest, which has to
+                     have them. This always fails, since somebody has to read them first
   --library        prove the standard library, which the others need. This is done once for each compiler
     --again          even if it was done before";
 
@@ -64,6 +70,8 @@ struct Wanted {
 /// What is wanted with a verdict.
 struct Verdict {
     is_compared: bool,
+    /// Whether the list of its axioms is only written
+    is_accepted: bool,
     level: Level,
     /// Where the program goes, unless that is the usual place
     out: Option<PathBuf>,
@@ -90,7 +98,11 @@ fn read(arguments: &[String]) -> Result<(Goal, Common), String> {
         Some((name, rest)) if !name.starts_with("--") => (Some(name.clone()), rest),
         _ => (None, arguments),
     };
-    let flags = [&Common::FLAGS[..], &[LIBRARY, AGAIN, COMPARE, RELEASE]].concat();
+    let flags = [
+        &Common::FLAGS[..],
+        &[LIBRARY, AGAIN, COMPARE, RELEASE, ACCEPT],
+    ]
+    .concat();
     let options = [&Common::OPTIONS[..], &[PROGRAM, OUT]].concat();
     let words = Words::read(rest, &flags, &options, false)?;
     let only_with = |goal: &str, options: &[&str]| {
@@ -109,6 +121,7 @@ fn read(arguments: &[String]) -> Result<(Goal, Common), String> {
             name: name.to_string(),
             verdict: Some(Verdict {
                 is_compared: words.has(COMPARE),
+                is_accepted: words.has(ACCEPT),
                 level: if words.has(RELEASE) {
                     Level::Release
                 } else {
@@ -130,7 +143,7 @@ fn read(arguments: &[String]) -> Result<(Goal, Common), String> {
         only_with(LIBRARY, &[AGAIN])?;
     }
     if words.value(PROGRAM).is_none() {
-        only_with(PROGRAM, &[COMPARE, RELEASE, OUT])?;
+        only_with(PROGRAM, &[COMPARE, RELEASE, OUT, ACCEPT])?;
     }
     Ok((goal, Common::of(&words)?))
 }
@@ -227,14 +240,23 @@ fn prove(common: &Common, wanted: &Wanted) -> Result<(), Failure> {
         jobs: common.jobs,
     };
     let Some(Verdict {
-        is_compared, level, ..
+        is_compared,
+        is_accepted,
+        level,
+        ..
     }) = verdict
     else {
         let given = proofs.prove_one(name)?;
-        if !given.is_empty() {
+        if !given.crates.is_empty() {
             println!(
                 "this takes the contracts of these crates, and says nothing of their proofs: {}",
-                given.join(", ")
+                given.crates.join(", ")
+            );
+        }
+        if !given.functions.is_empty() {
+            println!(
+                "this takes the contracts of these foreign functions, which nothing checks: {}",
+                given.functions.join(", ")
             );
         }
         println!("crate `{name}`: {statement}");
@@ -244,6 +266,17 @@ fn prove(common: &Common, wanted: &Wanted) -> Result<(), Failure> {
     };
 
     let checked = proofs.verdict()?.path;
+    let has_axioms = !manifest.axioms.is_empty();
+    let lists = Lists {
+        program: name,
+        folder: sources,
+        of_verdict: has_axioms.then(|| beside(&checked, axioms::BESIDE)),
+    };
+    if *is_accepted {
+        return Err(lists.accept()?);
+    }
+    let taken = lists.compare()?;
+    check_calls(name, &checked, &taken)?;
     if *is_compared {
         compare(name, &checked)?;
     }
@@ -254,6 +287,13 @@ fn prove(common: &Common, wanted: &Wanted) -> Result<(), Failure> {
     let runtime = Inputs::of(toolchain.runtime.clone());
     let linked = clang.link(name, &objects.files, &runtime, &run, common.jobs)?;
     install(&linked, &output)?;
+    if !taken.is_empty() {
+        println!(
+            "this is only true if the contracts of these foreign functions are, which {} has: {}",
+            axioms::FILE,
+            taken.join(", ")
+        );
+    }
     println!("program `{name}`: {statement}");
     eprintln!(
         "vrc: proved the program and built {} from the checked MIR in {:.2} s",
@@ -308,6 +348,39 @@ fn needed(
         ..manifest.clone()
     };
     Ok(of_crate.needed_crates())
+}
+
+/// Checks that the program of a verdict calls C only by the functions whose contracts are its axioms. Nothing was proved of any
+/// other call of C.
+fn check_calls(name: &str, path: &Path, axioms: &[String]) -> Result<(), Failure> {
+    let file = fs::read(path).map_err(|error| cannot("read", path, error))?;
+    let found = translate::file::verdict::crossings(&file);
+    let mut found = found.map_err(|bad| cannot("read", path, bad.0))?;
+    let mut problems = Vec::new();
+    for axiom in axioms {
+        match found.iter().position(|it| it == axiom) {
+            Some(at) => drop(found.swap_remove(at)),
+            None => problems.push(format!(
+                "the contract of `{axiom}` is an axiom of this verdict, but its MIR doesn't say how to call that"
+            )),
+        }
+    }
+    found.sort();
+    problems.extend(found.iter().map(|it| {
+        format!(
+            "the source has a static that is like the compiler's record of how `{it}` crosses to C. That is no axiom of this \
+             verdict, so what the record says would be neither proved nor assumed"
+        )
+    }));
+    if problems.is_empty() {
+        return Ok(());
+    }
+    let reports = problems.into_iter();
+    Err(Failure::Program(
+        reports
+            .map(|problem| Report::plain(Some(name), problem))
+            .collect(),
+    ))
 }
 
 /// Compares the MIR of a verdict with that of the build that gave its hints.

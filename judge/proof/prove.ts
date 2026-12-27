@@ -1,8 +1,9 @@
 /* Checks `vrc prove` with the real compiler: that the standard library and an official program are proved, that what is false or
- * damaged is refused, and that an edit is checked again quickly. */
+ * damaged is refused, that a program which calls C is proved only from the contracts that someone has accepted, and that an edit is
+ * checked again quickly. */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { cpSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { officialFolder } from '../../chain/fetch.ts';
 import { ensureTranslator } from '../../chain/lib/translator.ts';
@@ -151,6 +152,69 @@ function refuse(): Counts {
   return { contracts: cases.length, bytes: CHANGES };
 }
 
+/** Proves programs that call functions of macOS. The verdict of the first takes the contracts of two, and those of the others are
+ * refused, each for a reason of its own. */
+function foreign(): Counts {
+  const folder = newFolder('foreign');
+  cpSync(join(import.meta.dirname, 'foreign'), folder, { recursive: true });
+  mkdirSync(join(folder, 'src'));
+  const program = join(folder, 'build/proved/foreign');
+  const use = (name: string): void => {
+    cpSync(join(folder, 'programs', `${name}.rt`), join(folder, 'src/main.rt'));
+    rmSync(program, { force: true });
+  };
+  const refused = (...args: readonly string[]): string => {
+    const { status, said } = run(vrc, ['prove', '--program', 'foreign', ...args], folder);
+    process.stdout.write(said);
+    assert.equal(status, 1, 'it is refused');
+    assert.ok(!said.includes(STATEMENT) && !existsSync(program), 'it claims nothing, and makes no program');
+    return said;
+  };
+
+  use('calls');
+  const said = prove(folder, '--program', 'foreign', '--compare');
+  const axioms = [...said.matchAll(/^axiom (\S+), of the symbol `(\S+)`\n {4}\/\/ Its type is `(.+)`\.$/gm)].map((found) => found.slice(1));
+  assert.deepEqual(axioms, [
+    ['system::process_id', 'getpid', 'fn() -> i32'],
+    ['system::clock::nanoseconds', 'clock_gettime_nsec_np', 'fn(u32) -> u64'],
+  ]);
+  assert.match(said, /^this is only true if the contracts of these foreign functions are, .*: system::process_id, system::clock::nanoseconds$/m);
+  // Node reads the same clock.
+  const before = process.hrtime.bigint();
+  const { pid, status, stdout } = spawnSync(program, { encoding: 'utf8' });
+  const after = process.hrtime.bigint();
+  const [id, time] = stdout.trimEnd().split(' ');
+  assert.deepEqual([status, id], [0, String(pid)]);
+  assert.ok(before < BigInt(time ?? 0) && BigInt(time ?? 0) < after, `${time} is between ${before} and ${after}`);
+
+  const cases: [name: string, reasons: readonly RegExp[]][] = [
+    ['unlisted', [
+      /^error: the program takes the contract of `foreign::parent_id` as an axiom, .*\n +--> src\/main\.rt:8:13\nnote: .* add `foreign::parent_id` to `axioms`/m,
+      /^error: the program takes the contract of `foreign::user_id` as an axiom, .*\n +--> src\/main\.rt:12:13\nnote: .* add `foreign::user_id` to `axioms`/m,
+    ]],
+    ['callback', [/^error: .* can't have `foreign::callback`, since foreign code may call it, .*\n +--> src\/main\.rt:5:15$/m]],
+    ['pointer', [/^error: .* can't have `core::\S+::ExternFn`, since a pointer to a C function has no contract$/m, /^error: .* can't have `foreign::atexit`, since .*\n +--> src\/main\.rt:7:13$/m]],
+    ['false_contract', [/^error: `own_id` has goals that its tactic doesn't prove\n +--> src\/main\.rt:6:1$/m]],
+  ];
+  for (const [name, reasons] of cases) {
+    use(name);
+    const said = refused();
+    for (const reason of reasons) assert.match(said, reason);
+  }
+
+  // The same program as the first, but someone has accepted another contract.
+  use('calls');
+  const [list, manifest] = [join(folder, 'axioms.txt'), join(folder, 'vrc.json')];
+  const accepted = readFileSync(list, 'utf8');
+  edit(list, 'ensures { pos 0 ', 'ensures { pos 1 ');
+  assert.match(refused(), /^error: this verdict takes other axioms than axioms\.txt has[^]*\n- +ensures \{ pos 1 .*\n\+ +ensures \{ pos 0 /m);
+  refused('--accept');
+  assert.equal(readFileSync(list, 'utf8'), accepted);
+  edit(manifest, /"axioms": \[.+\]/, '"axioms": []');
+  assert.match(refused(), /^error: the program needs `system::process_id`, which is foreign /m);
+  return { axioms: axioms.length, refused: cases.length + 2 };
+}
+
 /** Changes a number in a body of the larger fixture, and proves it again. */
 function edits(): Counts {
   const folder = fixture('edit');
@@ -173,5 +237,6 @@ export const PARTS: ReadonlyMap<string, () => Counts> = new Map([
   ['library', library],
   ['cat', cat],
   ['refuse', refuse],
+  ['foreign', foreign],
   ['edit', edits],
 ]);

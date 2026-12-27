@@ -28,7 +28,7 @@ vrc prove <crate>                      # 증명을 MIR 까지 확인한다 (PROV
 - `vrc.json` 의 `target` 은 `aarch64-macos`, `aarch64-ios`, `aarch64-ios-simulator` 가운데 하나다. iOS 용으로는 `main` 이 없는 라이브러리만 빌드할 수 있고 `minimumSystem` 은 17.4 이상이다. 런타임도 그때 iOS SDK 로 함께 컴파일한다. SDK 의 사본은 `node pins/ios.ts` 가 만든다 (`platform/README.md`).
 - 공식 컴파일러에는 `--cfg-target aarch64-macos` 를 넘긴다. 그래서 `.rs` 파일의 `cfg(target_os = "macos")` 가 참이고, iOS 용으로 빌드할 때도 그렇다. 이 옵션은 우리 패치 (`patches/0001-target-cfg.patch`) 가 더한 것이므로 도구 폴더는 `node chain/patched.ts` 로 만든다.
 - clang 의 플래그는 `config/profile.json` 하나에 있고 이유가 함께 적혀 있다. `config/variadic.json` 은 macOS SDK 가 선언한 가변 인자 함수의 목록이고, `node judge/csig/variadic.ts` 가 만든다 (`translate/README.md` 의 "C 호출"). 둘 다 실행 파일 안에 넣어 두므로 고치면 `vrc` 를 다시 빌드한다.
-- `axioms`, `sliced`, `unproved` 는 증명에만 쓰는 값이라 `vrc prove` 만 본다.
+- `axioms`, `sliced`, `unproved` 는 증명에만 쓰는 값이라 `vrc prove` 만 본다. `axioms` 는 계약을 증명 없이 믿을 C 함수의 목록이다 (PROVE.md 의 "C 함수를 부르는 프로그램").
 - 개발용 빌드에서는 함수가 마지막에 다른 함수를 부를 때도 자기 프레임을 남기므로, 크래시 보고서에 부른 함수가 모두 있다. 출시용 빌드에서는 결과를 그대로 돌려주는 마지막 호출이 부른 쪽의 프레임을 대신할 수 있다. 공식 컴파일러의 `-O3` 도 같다. 그래서 그런 호출만으로 끝없이 재귀하는 프로그램은 출시용에서 끝나지 않는다. 결과로 다른 값을 계산하는 재귀는 두 빌드에서 모두 스택 부족 (SIGTRAP) 으로 끝난다.
 - 코드와 정적 변수가 메모리에서 1,984 MiB 를 넘는 프로그램은 빌드 오류다. macOS 는 프로그램을 4 GiB 주소에서 최대 64 MiB 뒤에 두고 시스템 라이브러리를 6 GiB 주소에 둔다. 넘는 프로그램은 둘이 겹쳐서, 시작할 때 정해지는 위치에 따라 첫 명령을 실행하기 전에 끝난다 (2,000 MiB 짜리는 30번 가운데 9번). 큰 메모리는 실행 중에 할당한다.
 

@@ -3,10 +3,13 @@
 //! All that this makes is in a folder of its own beside the manifest, with a copy of the library's proofs. A crate reads only the
 //! contracts of others. So after an edit in a body, only the theorem of that crate and the verdict are made again.
 
+use crate::prove::axioms;
 use crate::prove::inputs::Inputs;
 use crate::prove::library::{BESIDE_CONTRACTS, LARGE_LINES, Library, threads_for};
+use crate::prove::refused::Sources;
 use crate::prove::steps::{Made, Runner, Step, THEOREM, Word, option, proof_files, texts};
 use std::collections::BTreeMap;
+use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use vrc::compile::{Compiled, Failure, crate_options};
@@ -50,18 +53,26 @@ struct Known<'a> {
     contracts: Option<Made>,
 }
 
+/// What the theorem of a crate rests on, without being about it.
+pub struct Given {
+    /// The names of the crates of the manifest whose contracts it takes
+    pub crates: Vec<String>,
+    /// The foreign functions whose contracts it takes
+    pub functions: Vec<String>,
+}
+
 impl Proofs<'_> {
-    /// Proves a crate, given the contracts of those that it uses. Gives the names of those of the manifest, which this doesn't
-    /// prove.
-    pub fn prove_one(&self, name: &str) -> Result<Vec<String>, Failure> {
+    /// Proves a crate, given the contracts of those that it uses and of the foreign functions that it calls.
+    pub fn prove_one(&self, name: &str) -> Result<Given, Failure> {
         let known = self.contracts()?;
         let own = &known[name];
         self.theorem(own, &known)?;
-        let below = self
-            .below(own.own)
-            .into_iter()
-            .filter(|it| known.contains_key(it.as_str()));
-        Ok(below.collect())
+        let mut crates = self.below(own.own);
+        crates.retain(|it| known.contains_key(it.as_str()));
+        Ok(Given {
+            crates,
+            functions: self.foreign_functions(name)?,
+        })
     }
 
     /// Proves all crates, and has the compiler link their theorems and those of the library to the verdict of the program. Gives
@@ -76,6 +87,9 @@ impl Proofs<'_> {
             texts(crate_options(program.own, self.manifest.target)).collect();
         words.extend(self.library.logic_words(true));
         words.extend(texts(["--mir"]));
+        for path in &self.manifest.axioms {
+            words.extend(texts(["--axiom", path]));
+        }
         let of_library = self.toolchain.library_bodies.iter().filter(|path| {
             library
                 .iter()
@@ -90,6 +104,23 @@ impl Proofs<'_> {
             words.push(self.theorem(&known[own.name.as_str()], &known)?.word());
         }
         self.run(program, "verdict", words, VERDICT_BYTES)
+            .map_err(|failure| self.explained(failure))
+    }
+
+    /// Adds to why there is no verdict what is known of the functions that it is about.
+    fn explained(&self, failure: Failure) -> Failure {
+        let Failure::Program(reports) = failure else {
+            return failure;
+        };
+        let sources = Sources {
+            folder: self.sources,
+            crates: self.crates,
+            outputs: self.outputs,
+        };
+        let explained = reports.into_iter().map(|report| sources.explain(report));
+        explained
+            .collect::<Result<_, _>>()
+            .map_or_else(Failure::Other, Failure::Program)
     }
 
     /// Checks the contracts of all crates.
@@ -193,6 +224,19 @@ impl Proofs<'_> {
         words
     }
 
+    /// The functions of a crate that are foreign.
+    fn foreign_functions(&self, name: &str) -> Result<Vec<String>, String> {
+        let number = self.crates.iter().position(|own| own.name == name);
+        let path = &self.compiled.bodies[number.expect("the crate is one of these")];
+        let file = fs::read(path).map_err(|error| cannot("read", path, error))?;
+        let bodies = translate::file::read(&file).map_err(|bad| cannot("read", path, bad.0))?;
+        // The list also has the names by which C knows them.
+        let adapters = bodies.foreign.iter();
+        Ok(adapters
+            .filter_map(|it| Some(it.strip_suffix("::adapter")?.to_string()))
+            .collect())
+    }
+
     fn interfaces_of(&self, name: &str) -> &Interfaces {
         match self.crates.iter().position(|own| own.name == name) {
             Some(number) => &self.compiled.interfaces[number],
@@ -244,10 +288,10 @@ impl Proofs<'_> {
                 } else {
                     format!("{}.crate.{step}", own.own.name)
                 }),
-            beside: if step == "contracts" {
-                BESIDE_CONTRACTS
-            } else {
-                &[]
+            beside: match step {
+                "contracts" => BESIDE_CONTRACTS,
+                "verdict" if !self.manifest.axioms.is_empty() => &[axioms::BESIDE],
+                _ => &[],
             },
             copy_of: None,
             words,
@@ -258,13 +302,9 @@ impl Proofs<'_> {
     }
 }
 
-/// Refuses what can't be proved yet, and what the official build refuses.
+/// Refuses what no proof here can have, and what the official build refuses.
 pub fn check(manifest: &Manifest, crates: &[Crate]) -> Result<(), String> {
-    if let Some(axiom) = manifest.axioms.first() {
-        return Err(format!(
-            "`axioms` has `{axiom}`, but this vrc can't take the contracts of foreign functions as axioms yet"
-        ));
-    }
+    axioms::check(&manifest.axioms)?;
     for own in crates.iter().filter(|own| own.sliced) {
         let is_whole = |other: &&Crate| own.dependencies.contains(&other.name) && !other.sliced;
         if let Some(other) = crates.iter().find(is_whole) {

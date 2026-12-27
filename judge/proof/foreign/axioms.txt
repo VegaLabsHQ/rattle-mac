@@ -1,0 +1,18 @@
+this verdict is conditional: the program's MIR keeps `main`'s contract if these axioms hold
+
+axiom system::process_id, of the symbol `getpid`
+    // Its type is `fn() -> i32`.
+    // A clause can assume more than it reads. See "With foreign code" in docs/THREAT_MODEL.md.
+    #[total]
+    #[link_name = "getpid"]
+    pub safe fn process_id() -> i32
+        ensures { pos 0 <ℤ result };
+
+axiom system::clock::nanoseconds, of the symbol `clock_gettime_nsec_np`
+    // Its type is `fn(u32) -> u64`.
+    #[total]
+    #[link_name = "clock_gettime_nsec_np"]
+    pub safe fn nanoseconds(clock: u32) -> u64;
+
+Each also says that what it gives is valid at its type, and that it doesn't exit unless it is unconfined.
+No theorem covers the executable. It also trusts the backend, the link, libc and all other code in the image.

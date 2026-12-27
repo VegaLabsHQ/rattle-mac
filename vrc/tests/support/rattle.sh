@@ -69,6 +69,7 @@ case $step in
         # The one of the program is last. Beside its proofs a test may have put the file to give.
         given=$(dirname "$output")/given
         if [ -f "$given" ]; then cat "$given" > "$output"; else cat "$root" > "$output"; fi
+        if [ -f "$given.axioms" ]; then cat "$given.axioms" > "$output.axioms"; fi
         ;;
 esac
 echo "end $step $name" >> "$folder/log"

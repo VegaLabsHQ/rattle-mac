@@ -1,0 +1,15 @@
+//! Claims more of a result than the contract of the foreign function gives.
+
+use system::process_id;
+
+#[total]
+fn own_id() -> i32
+    ensures { pos 1 <ℤ result }
+{
+    process_id()
+}
+
+#[unconfined]
+fn main() {
+    println!("{}", own_id());
+}

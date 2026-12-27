@@ -1,0 +1,17 @@
+//! Calls a function of C that takes the pointer to another one.
+
+use system::{clock, process_id};
+
+unsafe extern "C" {
+    #[total]
+    safe fn atexit(function: extern "C" fn()) -> i32;
+}
+
+fn register(function: extern "C" fn()) -> i32 {
+    atexit(function)
+}
+
+#[unconfined]
+fn main() {
+    println!("{} {}", process_id(), clock::nanoseconds(clock::MONOTONIC_RAW));
+}

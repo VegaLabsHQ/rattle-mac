@@ -1,0 +1,21 @@
+//! Functions of macOS. Their contracts are axioms of every verdict that is about a call of them.
+
+#![total]
+
+unsafe extern "C" {
+    #[total]
+    #[link_name = "getpid"]
+    pub safe fn process_id() -> i32
+        ensures { pos 0 <ℤ result };
+}
+
+pub mod clock {
+    /// This clock counts from when the computer was started, also while it sleeps, and nobody can set it.
+    pub const MONOTONIC_RAW: u32 = 4;
+
+    unsafe extern "C" {
+        #[total]
+        #[link_name = "clock_gettime_nsec_np"]
+        pub safe fn nanoseconds(clock: u32) -> u64;
+    }
+}

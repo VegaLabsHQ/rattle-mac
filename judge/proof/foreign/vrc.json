@@ -1,0 +1,12 @@
+{
+  "format": 1,
+  "program": "foreign",
+  "target": "aarch64-macos",
+  "minimumSystem": "14.4",
+  "crates": [
+    { "name": "system", "root": "system/src/lib.rt", "dependencies": ["core"], "edition": 2024, "features": [], "env": {}, "debugAssertions": true, "library": true },
+    { "name": "foreign", "root": "src/main.rt", "dependencies": ["core", "std", "system"], "edition": 2024, "features": [], "env": {}, "debugAssertions": true, "library": false }
+  ],
+  "link": { "c": [], "frameworks": [], "archives": [], "bundle": null },
+  "axioms": ["system::process_id", "system::clock::*"]
+}

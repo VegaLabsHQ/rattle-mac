@@ -82,7 +82,7 @@ impl Inputs {
         }));
         Ok(Inputs {
             sources,
-            lines: count_lines(folder, top, outputs)?,
+            lines: count_lines(folder, root, outputs)?,
             specs,
             proofs,
             stamps,
@@ -95,18 +95,27 @@ impl Inputs {
     }
 }
 
-/// How many lines the sources in a part of a folder have.
-fn count_lines(folder: &Path, place: &str, outputs: &[PathBuf]) -> Result<usize, String> {
+/// How many lines the sources of the crate with this root module have.
+fn count_lines(folder: &Path, root: &str, outputs: &[PathBuf]) -> Result<usize, String> {
     let mut lines = 0;
-    for Found { path, status } in find(folder, if place.is_empty() { "." } else { place }, outputs)?
-    {
-        if status.is_file() && (path.ends_with(".rs") || path.ends_with(".rt")) {
-            let full = folder.join(path);
-            let text = fs::read(&full).map_err(|error| cannot("read", &full, error))?;
-            lines += text.iter().filter(|byte| **byte == b'\n').count();
-        }
+    for path in source_files(folder, root, outputs)? {
+        let full = folder.join(path);
+        let text = fs::read(&full).map_err(|error| cannot("read", &full, error))?;
+        lines += text.iter().filter(|byte| **byte == b'\n').count();
     }
     Ok(lines)
+}
+
+/// The sources of the crate that has its root module at this path of a folder, by their paths from there. A file that is no module
+/// may be among them.
+pub fn source_files(folder: &Path, root: &str, outputs: &[PathBuf]) -> Result<Vec<String>, String> {
+    let top = root.rsplit_once('/').map_or(".", |(top, _)| top);
+    let is_source =
+        |it: &Found| it.status.is_file() && (it.path.ends_with(".rs") || it.path.ends_with(".rt"));
+    let found = find(folder, top, outputs)?.into_iter().filter(is_source);
+    Ok(found
+        .map(|it| it.path.strip_prefix("./").unwrap_or(&it.path).to_string())
+        .collect())
 }
 
 /// All that is in a part of a folder, with that part itself, in the order of the paths. Nothing if there is no such part.

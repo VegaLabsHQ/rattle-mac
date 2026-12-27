@@ -1,7 +1,7 @@
 /* Checks the proofs: `vrc prove` with the real compiler, or the proof checker AnTT by its own tests.
- * usage: node judge/proof/run.ts [library] [cat] [refuse] [edit]
+ * usage: node judge/proof/run.ts [library] [cat] [refuse] [foreign] [edit]
  *        node judge/proof/run.ts antt
- * Without a name it runs the first four. `antt` takes more than an hour, so it is an item of its own (`judge/proof-antt`). `vrc prove`
+ * Without a name it runs the first five. `antt` takes more than an hour, so it is an item of its own (`judge/proof-antt`). `vrc prove`
  * takes the lock of heavy work itself for each theorem, and `antt` for its build, so this must not have it. */
 import { join } from 'node:path';
 import { REPOSITORY, runSteps } from '../lib/steps.ts';

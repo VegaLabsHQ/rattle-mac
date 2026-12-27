@@ -1,0 +1,16 @@
+//! Calls two functions of macOS, and prints the number of its process and the time of a clock.
+
+use system::{clock, process_id};
+
+/// The contract of `getpid` gives this one.
+#[total]
+fn own_id() -> i32
+    ensures { pos 0 <ℤ result }
+{
+    process_id()
+}
+
+#[unconfined]
+fn main() {
+    println!("{} {}", own_id(), clock::nanoseconds(clock::MONOTONIC_RAW));
+}
