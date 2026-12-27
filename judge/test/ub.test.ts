@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { run } from '../../chain/lib/run.ts';
 import { appleTools } from '../../pins/apple.ts';
-import { compileOwn, interpret, type Interpreted, readInterpreted } from '../ub/run.ts';
+import { compileOwn, interpret, type Interpreted, modulesOf, readInterpreted } from '../ub/run.ts';
 import { enterProgram, withStandins } from '../ub/standins.ts';
 
 const FOLDER = mkdtempSync(join(tmpdir(), 'vega-ub-'));
@@ -170,6 +170,7 @@ const REPORTED: Readonly<Record<string, readonly [string, RegExp, string?]>> = {
   'a call through a pointer with other types': ['  %p = alloca ptr\n  store ptr @own, ptr %p\n  %q = load ptr, ptr %p\n  call void %q(i1 true)', /mismatched signature/, 'define void @own(i8 %it) {\n  ret void\n}'],
   'a variable after its life': ['  %p = alloca i32\n  call void @llvm.lifetime.start.p0(ptr %p)\n  store i32 1, ptr %p\n  call void @llvm.lifetime.end.p0(ptr %p)\n  store i32 2, ptr %p', /dead memory object/],
   'a place outside a variable': ['  %p = alloca i32\n  %q = getelementptr i8, ptr %p, i64 4\n  store i32 1, ptr %q, align 4', /out of bounds/],
+  'a result that is too large, and is only printed': ['  %p = alloca i32\n  store i32 2147483647, ptr %p\n  %v = load i32, ptr %p\n  %w = add nsw i32 %v, 1\n  call i32 (ptr, ...) @printf(ptr @line, i32 %w)', /[Pp]oison/],
   'a constant that is written': ['  store i8 1, ptr @line', /write to a constant/],
   'an assumption that is false': ['  call void @llvm.assume(i1 false)', /Assume on false/],
   'an end that is reached': ['  br i1 true, label %end, label %other\nend:\n  unreachable\nother:', /Unreachable code/],
@@ -204,6 +205,10 @@ test('a program without an end, one that cannot be read, and one with another ou
   const [stdout, stderr] = [Buffer.from('a'), ''];
   assert.deepEqual(readInterpreted({ status: 3, stdout, stderr }, Buffer.from('a3\n')), pass);
   assert.equal(readInterpreted({ status: null, stdout, stderr }, Buffer.from('a3\n')).kind, 'other');
+});
+
+test('a program that the translator wrote nothing for is not lost', () => {
+  assert.deepEqual([...modulesOf(['1', '12'], ['1.001.ll', '1.000.ll', '13.000.ll'])], [['1', ['1.000.ll', '1.001.ll']], ['12', []]]);
 });
 
 test('an operator that nobody has written down is refused', () => {

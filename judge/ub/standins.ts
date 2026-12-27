@@ -1,6 +1,7 @@
 /* Changes the text of a module so that LLVM's interpreter of IR can read all of it. `llubi` of LLVM 23.1.1 knows no operation that reads and
- * writes memory at once, no `llvm.sqrt` and no rounding. What takes their place here is as undefined as they are, in the same cases:
- * with one thread, an atomic update is a load and a store of the same place, and the rest calls a function of `standins.c`. */
+ * writes memory at once, no `llvm.sqrt` and no rounding. With one thread, an atomic update is a
+ * load and a store of the same place, which are undefined in the same cases. The rest calls a function of `standins.c`. That is stricter:
+ * an instruction may be given poison if nobody uses what it makes of it, and such a function may not. No correct program does that. */
 
 /** A value as `translate` writes one. */
 const VALUE = String.raw`(?:inttoptr \([^()]*\)|[^ ,()]+)`;

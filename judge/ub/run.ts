@@ -102,6 +102,12 @@ export function interpret(name: string, modules: readonly string[], own: readonl
   return readInterpreted({ status, stdout, stderr: stderr.toString() }, expected);
 }
 
+/** Gives the modules of each program. The translator names them `NAME.NUMBER.ll`. One that it hasn't refused has at least one. */
+export function modulesOf(names: readonly string[], files: readonly string[]): Map<string, string[]> {
+  const all = Map.groupBy(files.toSorted(), (file) => file.slice(0, file.indexOf('.')));
+  return new Map(names.map((name) => [name, all.get(name) ?? []]));
+}
+
 /** Interprets the program of each seed in one process, and prints what is wrong. */
 async function judgeSeeds(seeds: Range): Promise<Outcome> {
   const tools = await ensureTools();
@@ -115,11 +121,11 @@ async function judgeSeeds(seeds: Range): Promise<Outcome> {
     const modules = join(work, 'modules');
     const refused = translate({ tools, ways: [], work, jobs: 1 }, { folder: work, names }, 'O3', modules);
     const own = compileOwn(work);
-    const files = Map.groupBy(readdirSync(modules).toSorted(), (file) => file.slice(0, file.indexOf('.')));
+    const isRefused = new Set(refused.map(({ name }) => name));
     const counts = { programs: names.length, undefined: 0, other: refused.length };
     const reasons = refused.map(({ name, what }) => `seed ${name}: the translator refused it: ${what}`);
-    for (const name of names.filter((it) => files.has(it))) {
-      const { kind, what } = interpret(name, (files.get(name) ?? []).map((file) => join(modules, file)), own, work, readFileSync(join(work, `${name}.expected`)));
+    for (const [name, files] of modulesOf(names.filter((it) => !isRefused.has(it)), readdirSync(modules))) {
+      const { kind, what }: Interpreted = files.length === 0 ? { kind: 'other', what: 'the translator wrote no module' } : interpret(name, files.map((file) => join(modules, file)), own, work, readFileSync(join(work, `${name}.expected`)));
       if (kind === 'pass') continue;
       counts[kind] += 1;
       reasons.push(`seed ${name}: ${kind === 'undefined' ? 'undefined behavior: ' : ''}${what}`);
