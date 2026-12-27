@@ -115,7 +115,12 @@ export class Place {
   async climb(rung: Rung, fault: Edit): Promise<Climb | undefined> {
     const problem = this.problem();
     if (problem !== undefined) throw new Error(problem);
-    const seconds = this.#cleanSeconds(rung) ?? await this.#climbClean(rung, fault);
+    if (this.#cleanSeconds(rung) === undefined) {
+      const wrong = await this.#climbClean(rung);
+      if (wrong !== undefined) this.#stop([wrong]);
+      this.plant(fault);
+    }
+    const seconds = this.#cleanSeconds(rung) ?? 0;
     const climbed = await this.#climb(rung, Math.max(LEAST_SECONDS, seconds * TIMES_AS_LONG));
     if (climbed.end === 'pass' || (climbed.end === 'wrong' && rung.isCertain)) return climbed;
     const isRight = await this.#passesNow(rung, fault);
@@ -161,20 +166,40 @@ export class Place {
     return typeof seconds === 'number' ? seconds : undefined;
   }
 
-  /** Runs a rung without a fault for the first time, and gives how long it took. What it leaves in `build` is there for all faults. */
-  async #climbClean(rung: Rung, fault: Edit): Promise<number> {
+  /** Runs a rung without a fault for the first time, and says what is wrong if it doesn't pass. What it leaves in `build` is there for all
+   * faults. */
+  async #climbClean(rung: Rung): Promise<string | undefined> {
     this.#restoreSources();
     this.#restoreBuild();
     const climbed = await this.#climb(rung, MOST_CLEAN);
-    if (climbed.end !== 'pass') {
-      const problem = `${rung.name} doesn't pass without a fault: ${climbed.what}`;
-      writeFileSync(this.#problem, problem);
-      throw new Error(problem);
-    }
+    if (climbed.end !== 'pass') return `${rung.name} doesn't pass without a fault: ${climbed.what}`;
     this.#keepBuild();
     writeFileSync(fileOf(this.#clean, rung, 'json'), `${JSON.stringify(climbed)}\n`);
-    this.plant(fault);
-    return climbed.seconds;
+    return undefined;
+  }
+
+  /** Keeps all faults from being judged. */
+  #stop(problems: readonly string[]): never {
+    const problem = problems.join('\n');
+    writeFileSync(this.#problem, problem);
+    throw new Error(problem);
+  }
+
+  /** Runs each rung without a fault that hasn't passed so yet. If one doesn't pass, no fault is judged. That shows here at once, and not
+   * after the days that it may take until a fault gets that far. */
+  async checkRungs(rungs: readonly Rung[]): Promise<void> {
+    const problems: string[] = [];
+    for (const rung of rungs.filter((it) => this.#cleanSeconds(it) === undefined)) {
+      const wrong = await this.#climbClean(rung);
+      console.log(wrong ?? `${rung.name} passes without a fault, after ${this.#cleanSeconds(rung)} s`);
+      if (wrong !== undefined) problems.push(wrong);
+    }
+    if (problems.length > 0) this.#stop(problems);
+  }
+
+  /** The rungs that have passed without a fault. */
+  checked(rungs: readonly Rung[]): Rung[] {
+    return rungs.filter((rung) => this.#cleanSeconds(rung) !== undefined);
   }
 
   async #passesNow(rung: Rung, fault: Edit): Promise<boolean> {

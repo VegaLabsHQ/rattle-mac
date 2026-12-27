@@ -158,6 +158,9 @@ test('what fails without a fault too says nothing of it', async () => {
   await assert.rejects(place.climb(rung('never', 'exit 1'), fault), /never doesn't pass without a fault/);
   await assert.rejects(place.climb(rung('fine', 'exit 0'), fault), /never doesn't pass without a fault/);
   place.forgetProblem();
+  await assert.rejects(place.checkRungs([rung('one', 'exit 1'), rung('two', 'exit 0'), rung('three', 'exit 1')]), /^Error: one doesn't pass.*\nthree doesn't pass/);
+  assert.deepEqual(place.checked([rung('one', 'exit 0'), rung('two', 'exit 1')]).map(({ name }) => name), ['two']);
+  place.forgetProblem();
   assert.equal((await place.climb(rung('fine', 'exit 0'), fault))?.end, 'pass');
 });
 

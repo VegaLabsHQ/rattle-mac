@@ -93,11 +93,15 @@ async function judgeFault(folder: string, fault: Fault): Promise<Outcome> {
   return { result: 'pass', counts: { faults: 1, found: finder(judged) === undefined ? 0 : 1 } };
 }
 
+/** The batch that runs all rungs without a fault, before any fault is judged. */
+const CHECK = 'check';
+
 /** Judges some faults in the folder of a run, one after the other, and records those that have ended. */
 function judgeAll(folder: string, faults: readonly Fault[], commit: string): Promise<Outcome> {
   return runInFolder(folder, async () => {
     new Place(folder).forgetProblem();
-    const batches = faults.map(({ id }) => ({ id, command: [process.execPath, join(import.meta.dirname, 'run.ts'), '--fault', id, '--record', folder] }));
+    const batch = (id: string, ...args: string[]) => ({ id, command: [process.execPath, join(import.meta.dirname, 'run.ts'), ...args, '--record', folder] });
+    const batches = [batch(CHECK, '--check'), ...faults.map(({ id }) => batch(id, '--fault', id))];
     await runBatches({ name: `faults of ${commit.slice(0, 12)}`, key: commit, record: recordOf(folder), batches, bytes: FAULT_BYTES, seconds: FAULT_SECONDS, cwd: REPOSITORY });
     return resultOf(folder, faults);
   });
@@ -146,7 +150,8 @@ function hours(seconds: number): string {
 function describeRun(background: Background, faults: readonly Fault[]): string[] {
   const { folder, commit, started } = background;
   const [results, runner, problem] = [readResults(folder, faults), runnerOf(background), new Place(folder).problem()];
-  const spent = [...endedBatches(recordOf(folder)).values()].reduce((sum, { seconds }) => sum + seconds, 0);
+  const spent = [...endedBatches(recordOf(folder))].filter(([id]) => id !== CHECK).reduce((sum, [, { seconds }]) => sum + seconds, 0);
+  const [rungs, checked] = [ladder(), new Place(folder).checked(ladder())];
   const left = faults.length - results.size;
   const state = runner === undefined ? 'nobody runs it now. To go on: node judge/faults/run.ts --resume' : `it is running: ${runner}`;
   return [
@@ -155,6 +160,7 @@ function describeRun(background: Background, faults: readonly Fault[]): string[]
     left === 0 ? 'all have ended' : state,
     ...(problem === undefined ? [] : [`it can't go on: ${problem}`]),
     ...(runner !== undefined && whyPaused() !== undefined ? [String(whyPaused())] : []),
+    ...(checked.length < rungs.length ? [`${checked.length} of ${rungs.length} rungs have passed without a fault`] : []),
     `${results.size} of ${faults.length} faults have ended after ${hours(spent)}`,
     ...(results.size === 0 || left === 0 ? [] : [`the other ${left} take about ${hours(spent / results.size * left)} more`]),
     '',
@@ -185,7 +191,7 @@ async function judgeFirst(count: number): Promise<void> {
 async function main(): Promise<void> {
   const flag = { type: 'boolean', default: false } as const;
   const text = { type: 'string' } as const;
-  const { values } = parseArgs({ options: { count: text, background: flag, status: flag, read: flag, resume: flag, list: text, fault: text, record: text, build: flag } });
+  const { values } = parseArgs({ options: { count: text, background: flag, status: flag, read: flag, resume: flag, list: text, fault: text, record: text, build: flag, check: flag } });
   const all = readFaults();
   const count = Number(values.count ?? all.length);
   if (!Number.isInteger(count) || count < 1 || count > all.length) throw new Error(USAGE);
@@ -194,6 +200,12 @@ async function main(): Promise<void> {
   if (values.build) {
     await buildToolchain();
     await keepTools();
+  } else if (values.check) {
+    if (values.record === undefined) throw new Error(USAGE);
+    const place = new Place(resolve(values.record));
+    await place.prepare();
+    await place.checkRungs(ladder());
+    giveOutcome({ result: 'pass', counts: { rungs: ladder().length } });
   } else if (values.fault !== undefined) {
     const fault = all.find(({ id }) => id === values.fault);
     if (fault === undefined || values.record === undefined) throw new Error(USAGE);

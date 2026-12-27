@@ -16,6 +16,7 @@
 // computer near its own: a process that starts threads without end makes macOS panic.
 
 #include "../../runtime/runtime.h"
+#include "../lib/temporary.h"
 
 #include <dlfcn.h>
 #include <errno.h>
@@ -230,9 +231,8 @@ int main(int argc, char **argv) {
     check(system_create != NULL, "dlsym");
     FILE *results = fopen(argv[1], "w");
     check(results != NULL, argv[1]);
-    char name[] = "/tmp/vega-mir-XXXXXX";
-    int output = mkostemp(name, O_APPEND);
-    check(output >= 0 && !unlink(name), name);
+    int output = open_temporary(O_APPEND);
+    check(output >= 0, "a file for the output");
 
     int timeouts = 0;
     for (size_t i = 0; i < PROGRAM_COUNT; i++) {

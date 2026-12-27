@@ -22,6 +22,8 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
+#include "../../lib/temporary.h"
+
 // In MiB. A limit of the address space would count what the heaps of our programs' threads only reserve.
 #define MOST_MEMORY "1024"
 #define MOST_OUTPUT ((rlim_t)4 << 20)
@@ -67,9 +69,8 @@ __attribute__((noreturn)) static void become(const char *program, int input, int
 }
 
 static int temporary_file(void) {
-    char name[] = "/tmp/vega-cases-XXXXXX";
-    int file = mkostemp(name, O_CLOEXEC);
-    check(file >= 0 && !unlink(name), name);
+    int file = open_temporary(O_CLOEXEC);
+    check(file >= 0, "a file for the output");
     return file;
 }
 
