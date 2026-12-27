@@ -1,12 +1,12 @@
 /* Tests of the program that runs programs, `judge/mir/batch.c`: what it tells of each, and that none can take too much. */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { compileC, compileRuntime } from '../../chain/lib/clang.ts';
-import { buildBatch, readRuns } from '../mir/lib/programs.ts';
+import { buildBatch, readRuns, type Run } from '../mir/lib/programs.ts';
 
 const GOOD = ['returns', 'reads', 'traps', 'illegal', 'faults', 'overflows', 'maps', 'prints', 'starts', 'repeats', 'waits'];
 const ENDLESS = ['endless1', 'endless2', 'endless3', 'endless4', 'endless5'];
@@ -15,16 +15,23 @@ const work = mkdtempSync(join(tmpdir(), 'vega-batch-test-'));
 after(() => rmSync(work, { recursive: true }));
 
 test('each program runs twice, on two kinds of stack, and within limits', async () => {
-  const names = [...GOOD, ...ENDLESS, 'last'];
   const own = await compileC([join(import.meta.dirname, 'lib/programs.c')], ['-Wno-infinite-recursion', '-Wno-uninitialized'], join(work, 'programs'));
   const runtime = (await compileRuntime(join(work, 'runtime'))).objects.filter((file) => !file.endsWith('/start.o'));
-  const executable = await buildBatch({ names, objects: [...own.objects, ...runtime], level: 'O1', jobs: 1, work });
-  const results = join(work, 'results');
-  writeFileSync(join(work, 'repeats.input'), 'two\nlines');
-  const { status, stderr } = spawnSync(executable, [results, '1', work], { encoding: 'utf8', input: 'not for the programs' });
-  assert.deepEqual([status, stderr], [0, '']);
-  const runs = Map.groupBy(readRuns(readFileSync(results)), ({ name }) => name);
-  assert.deepEqual([...runs.keys()], names);
+  const runs = new Map<string, Run[]>();
+  // Those that end have as long as the judge gives them, since a busy computer may need more than a second for one. The others take all of
+  // their time in any case.
+  for (const { names, seconds } of [{ names: GOOD, seconds: 60 }, { names: [...ENDLESS, 'last'], seconds: 1 }]) {
+    const folder = join(work, names[0] ?? '');
+    mkdirSync(folder);
+    const executable = await buildBatch({ names, objects: [...own.objects, ...runtime], level: 'O1', jobs: 1, work: folder });
+    const results = join(folder, 'results');
+    writeFileSync(join(folder, 'repeats.input'), 'two\nlines');
+    const { status, stderr } = spawnSync(executable, [results, String(seconds), folder], { encoding: 'utf8', input: 'not for the programs' });
+    assert.deepEqual([status, stderr], [0, '']);
+    const read = Map.groupBy(readRuns(readFileSync(results)), ({ name }) => name);
+    assert.deepEqual([...read.keys()], names);
+    for (const [name, all] of read) runs.set(name, all);
+  }
   const endsOf = (name: string): string[] => (runs.get(name) ?? []).map(({ stack, ended, output }) => `${stack} ${ended} ${output.length}`);
   const both = (rest: string): string[] => [`00 ${rest}`, `a5 ${rest}`];
 
