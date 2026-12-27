@@ -47,6 +47,9 @@ node judge/run.ts adoption    # 사람이 시작한다. 밤마다 저절로 도�
 | `ir-spelling` | 우리 IR 을 다른 도구 체인도 읽는다: 판정 도구의 프로그램 `hello` 와 `kernels`, 200,000줄 프로그램 (`quick` 에는 없다), 공식 생성기의 무작위 프로그램을 Apple clang 과 LLVM 23.1.1 이 경고 없이 컴파일하고, Android, Windows, Linux, PlayStation 5 의 오브젝트가 만들어지고, 한쪽만 읽는 표기의 실수가 없다. 이 작업 트리의 도구 폴더가 있어야 한다 |
 | `ios` | iOS 용 라이브러리가 공개된 함수만 부르고 Swift 앱에 연결된다. 실행은 macOS 의 앱으로만 한다. 시뮬레이터에서 실행하는 명령은 `platform/README.md` 에 있다. `quick` 에는 없다 |
 | `rules` | IR 에 금지된 정보가 없다 (`translate/tests/emitted.rs` 의 `forbidden_facts`), 가져온 파일의 blob id 가 `ORIGINS.md` 와 같다, 결함 기록이 규칙에 맞다 |
+| `llvm-known` | LLVM 이 조용히 틀린 코드를 만드는 것으로 알려진 프로그램 77개를 Apple clang 과 LLVM 23.1.1 의 `-O1`, `-O2`, `-O3` 로 돌린다. Apple clang 이 틀리는 것마다 우리 IR 에 생길 수 없는 이유, 번역기가 피한다는 테스트, 열린 결함 가운데 하나가 있어야 한다 (`judge/llvm-known/README.md`). `quick` 에는 없다 |
+| `ub` | 무작위 MIR 프로그램 2,000개의 IR 을 LLVM 의 해석기 `llubi` 가 정의되지 않은 동작 없이 끝까지 실행하고, 출력이 공식 해석기와 같다 (`judge/ub/README.md`). `quick` 에는 없다 |
+| `faults` | 번역기와 런타임에 일부러 심은 한 줄짜리 오류 300개 가운데 285개 이상을 위의 항목들이 찾는다 (`judge/faults/README.md`). `adoption` 은 며칠 걸리는 실행의 결과만 읽는다 |
 
 ### 항목 더하기
 
@@ -90,6 +93,25 @@ node judge/run.ts adoption    # 사람이 시작한다. 밤마다 저절로 도�
 `background` 와 `quiet` 항목은 `adoption` 단계에만 있을 수 있다.
 
 `heavy.lock` 은 심볼릭 링크이고 대상은 `PID|시작 시각|이름` 이다. 시작 시각은 주인 프로세스가 시작한 때 (1970년부터 센 초) 다. 주인이 죽었으면 다음이 가져간다. 여럿이 함께 가져가려다 새 주인의 잠금을 지우지 않도록, 지우는 일은 `heavy.lock.clearing` 파일의 `flock` 안에서 한다. 이 잠금을 잡는 다른 프로그램도 같은 방법을 쓴다.
+
+## Apple clang 의 사본 바꾸기
+
+모든 빌드는 Xcode 가 아니라 `pins/apple.ts` 가 만든 clang, 링커, SDK 의 사본을 쓴다. 그래서 Xcode 를 업데이트해도 우리가 만드는 코드는 바뀌지 않고, 아무것도 다시 확인하지 않아도 된다. 사본을 새 Xcode 의 것으로 바꿀 때만 아래 순서를 따른다. clang 이 바뀌면 우리 코드를 고치지 않아도 모든 프로그램의 기계어가 바뀌므로, 사본을 바꾸는 커밋에는 다른 변경을 넣지 않는다.
+
+1. 새 Xcode 를 고른 상태 (`xcode-select -p`) 에서 `pins/pins.json` 의 `tools` 에 있는 `clang`, `xcode`, `ld`, `sdk` 를 새 버전으로 고치고 `apple` 을 `null` 로 둔다. 번역기의 테스트가 쓰는 폴더 이름 (`translate/tests/support/mod.rs`) 도 고친다.
+2. `node pins/apple.ts` 를 돌린다. 새 폴더에 사본을 만들고 `apple` 에 파일의 해시를 적는다. 옛 사본은 다른 폴더에 그대로 있으므로 되돌릴 때는 커밋만 되돌리면 된다.
+3. 아래가 모두 통과해야 push 한다. 앞의 것이 실패하면 뒤의 것을 돌리지 않는다.
+
+   | 순서 | 명령 | 이유 |
+   |---|---|---|
+   | 1 | `node chain/reproduce.ts --jobs 15` (`byte-test`) | 새 clang 으로 만든 컴파일러가 공식 컴파일러와 같은 파일을 쓴다. 이것이 틀리면 나머지 결과를 믿을 수 없다 |
+   | 2 | `node judge/llvm-known/run.ts` | 알려진 결함의 상태가 달라졌는지 본다. 틀리던 것이 맞게 되어도 실패로 나온다. 고쳐진 것은 `index.json` 의 `wrong` 과 `reach` 를 지우고 열린 결함을 닫는다. 새로 틀리는 것은 번역기가 피하게 하거나 새 결함으로 연다 |
+   | 3 | `node judge/ub/run.ts` | 이 항목은 LLVM 23.1.1 로만 돈다. `pins.json` 의 `llvm` 도 바꿀 때 필요하다 |
+   | 4 | `node judge/run.ts change` | 나머지 항목 전부 |
+   | 5 | `node judge/faults/run.ts --background` | 판정 도구가 새 clang 에서도 심은 오류를 찾는다. 며칠 걸리므로 push 한 커밋으로 돌리고, 릴리스 전에 `--read` 로 확인한다 |
+
+4. 실패하면 기댓값이나 허용 오차를 새 결과에 맞추지 않는다. 새 clang 의 결함이면 가장 작은 프로그램을 `judge/llvm-known/` 에 더하고 결함 기록을 연 뒤, 옛 사본에 머무른다.
+5. 속도는 여기서 판정하지 않는다. `node judge/kernels/run.ts --rounds 20` 의 시간을 옛 사본의 것과 비교해 커밋 메시지에 적는다.
 
 ## 결함 기록
 

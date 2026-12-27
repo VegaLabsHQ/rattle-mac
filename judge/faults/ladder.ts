@@ -16,7 +16,7 @@ export interface Rung {
 }
 
 /** The tests of the translator and those that only compute. The others start threads or programs, or have limits of time. */
-const CERTAIN = new Set(['ops', 'mir', 'csig', 'vectors']);
+const CERTAIN = new Set(['ops', 'mir', 'csig', 'vectors', 'ub']);
 
 /** Those of the items `crash`, `mac` and `vrc`. */
 const READ_CRASH_REPORTS = new Set(['crash', 'mac', 'vrc']);
@@ -29,12 +29,13 @@ const FEWER: readonly (readonly [string, readonly string[]])[] = [
   ['ops', ['--tier', 'quick']],
   ['mir', ['--seeds', '1..200']],
   ['csig', ['--count', '200']],
+  ['ub', ['--programs', '200']],
   ['vectors', ['--programs', 'vectors']],
   ['threads', ['atomics']],
 ];
 
 /** The items as the tier `change` has them, from the cheapest to the dearest. The two at the end build and run the most. */
-const WHOLE = ['enter', 'kernels', 'mac', 'crash', 'ios', 'csig', 'ops', 'vrc', 'source', 'vectors', 'threads', 'ir-spelling', 'mir', 'patched', 'byte-test', 'suite'];
+const WHOLE = ['enter', 'kernels', 'mac', 'crash', 'ios', 'ub', 'csig', 'ops', 'vrc', 'source', 'vectors', 'threads', 'ir-spelling', 'mir', 'patched', 'byte-test', 'suite'];
 
 /** The items of the tier that aren't here, each with the reason. */
 export const LEFT_OUT: Readonly<Record<string, string>> = {
