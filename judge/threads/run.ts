@@ -161,9 +161,10 @@ async function checkStack(): Promise<Counts> {
 }
 
 /** Runs a program that prints lines on what it has, and passes them on as they come. Kills it at a limit, since threads that wait for
- * each other never end. */
+ * each other never end. The numbers have to be exact, and macOS counts small blocks of C that are free among those in use for a while, unless
+ * this turns off the zone that has them. */
 async function runLong(program: string, args: readonly string[], seconds: number): Promise<string> {
-  const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(program, args, { stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, MallocNanoZone: '0' } });
   const chunks: string[] = [];
   child.stdout.setEncoding('utf8').on('data', (chunk: string) => {
     process.stdout.write(chunk);

@@ -230,6 +230,8 @@ export class Place {
       '(allow default)',
       '(deny file-write*)',
       `(allow file-write* (subpath "/dev") (subpath "${this.#folder}") (subpath "${join(homedir(), CRASH_REPORTS)}"))`,
+      // The app of `platform/ios` asks macOS for the folder for temporary files, which doesn't look at `TMPDIR`.
+      '(allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/vega-check-[0-9]+$"))',
       // macOS runs a program that has the rights of its owner only outside of a sandbox. This one only reads.
       '(allow process-exec (literal "/bin/ps") (with no-sandbox))',
     ].join('');

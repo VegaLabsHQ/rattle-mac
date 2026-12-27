@@ -138,6 +138,10 @@ test('nothing that runs with a fault writes elsewhere, or takes more than its sh
   assert.deepEqual(readdirSync(outside), []);
   assert.ok(!existsSync(kept));
   assert.ok(existsSync(join(folder, 'home/.cache/vega/rattle-store/two')));
+  // The folder that macOS gives an app is closed too, but for the file of the one that is judged.
+  const [shared = ''] = spawnSync('/usr/bin/getconf', ['DARWIN_USER_TEMP_DIR'], { encoding: 'utf8' }).stdout.split('\n');
+  const [allowed, other] = [`vega-check-${process.pid}`, `vega-other-${process.pid}`].map((name) => join(shared, name));
+  assert.equal((await place.climb(rung('app', `touch '${allowed}' && rm '${allowed}' && ! touch '${other}' 2> /dev/null`), fault))?.end, 'pass');
   // The processes end by themselves soon.
   const greedy = rung('greedy', 'grep -q two translate/a.rs && exit 0; i=0; while [ $i -lt 60 ]; do sleep 5 & i=$((i+1)); done; wait');
   const climbed = await place.climb(greedy, fault);
