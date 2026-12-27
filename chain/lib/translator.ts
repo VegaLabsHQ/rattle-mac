@@ -36,10 +36,11 @@ export function ensureTranslator(): string {
   return ensureProgram('translate');
 }
 
-/** Writes the modules of a program to a folder. The files are those of all its crates, each after its dependencies. The modules
+/** Writes the modules of a program to a folder. The files are the `.bodies` files of all its crates, each after its dependencies, and
+ * any `.references` files that were written beside them. The modules
  * don't say where in the source they are from. That would change none of their instructions, but the compiler's own MIR has no
  * lines, and the linker would write the paths of the objects into the program. */
-export function translateModules(translator: string, name: string, folder: string, bodies: readonly string[], variadics: Variadics = systemVariadics()): Promise<Cost> {
+export function translateModules(translator: string, name: string, folder: string, files: readonly string[], variadics: Variadics = systemVariadics()): Promise<Cost> {
   const options = [...variadics].flatMap(([own, count]) => ['--variadic', `${own}=${count}`]);
-  return runMeasured(translator, ['ir', '--no-debug-info', ...options, name, folder, ...bodies]);
+  return runMeasured(translator, ['ir', '--no-debug-info', ...options, name, folder, ...files]);
 }

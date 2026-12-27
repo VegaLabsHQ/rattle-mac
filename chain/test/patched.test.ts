@@ -18,7 +18,8 @@ import { checkReasons } from '../origins.ts';
 import { packFolder } from '../pack.ts';
 import { compilerPatches, patchSources, reachOf, sourceHash } from '../patched.ts';
 import { buildProgram } from '../../judge/lib/build.ts';
-import { developmentToolchain, LIBRARY_CRATES, runtimeObjects, type Toolchain } from '../toolchain.ts';
+import { developmentToolchain, LIBRARY_CRATES, runtimeObjects } from '../toolchain.ts';
+import { needsCompiler, toolchain } from './lib/compiler.ts';
 import { writeAll } from './lib/files.ts';
 import { compile, type Outcome, PASSED, PROGRAMS, Proofs, type RunStep, startProofs } from './lib/proofs.ts';
 
@@ -32,23 +33,6 @@ const HASH_FILE = 'cli/source-hash/src/lib.rt';
 
 /** The three kinds of conditions that rustc has and the official compiler lacks, for any target. */
 const LACKING = /^target_(feature|has_atomic_primitive_alignment)=|^target_has_atomic="128"$/;
-
-/** The toolchain of this worktree, or why the tests that need it can't run. */
-function findToolchain(): Toolchain | string {
-  try {
-    return developmentToolchain();
-  } catch (error) {
-    return String(error);
-  }
-}
-
-const found = findToolchain();
-const needsCompiler = { skip: typeof found === 'string' && found };
-
-function toolchain(): Toolchain {
-  if (typeof found === 'string') throw new Error(found);
-  return found;
-}
 
 /** The conditions that hold for a target, as rustc prints them. */
 function rustcConditions(target: string): string[] {
@@ -148,14 +132,14 @@ test('the hash of the official source is the one that the official build wrote',
   assert.equal(readFileSync(join(packFolder(), 'generated', HASH_FILE), 'utf8'), hashFile(sourceHash(crateSources())));
 });
 
-test('the patches give the pinned source, and reach ten crates', () => {
+test('the patches give the pinned source, and reach twelve crates', () => {
   const patched = patchSources(join(work, 'source'), compilerPatches());
   const { sourceHash: pinned } = readPins().patched;
   assert.equal(sourceHash(patched), pinned);
   assert.equal(readFileSync(join(patched.generated, HASH_FILE), 'utf8'), hashFile(pinned));
   assert.deepEqual(reachOf(crateSources(), patched), {
-    changed: ['cli', 'compiler_source', 'driver', 'expansion', 'prover', 'rattle'],
-    above: ['elaborate', 'link_versions', 'resolve', 'typeck'],
+    changed: ['cli', 'compiler_source', 'driver', 'expansion', 'lower', 'prover', 'rattle', 'resolve'],
+    above: ['elaborate', 'link_versions', 'proof_terms', 'typeck'],
   });
   assert.equal(officialCrates(patched).length, 209);
 });

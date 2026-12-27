@@ -24,7 +24,7 @@ node judge/run.ts adoption    # 사람이 시작한다. 밤마다 저절로 도�
 | `format` | `cargo fmt --check`, `cargo clippy -D warnings` |
 | `english` | 문서 (`.md`) 가 아닌 파일의 이름과 내용에 한글이 없다 |
 | `byte-test` | 맥의 컴파일러가 공식 컴파일러의 파일 1,465개를 바이트까지 똑같이 쓴다 (`chain/README.md`). `quick` 에는 없다 |
-| `patched` | 패치한 컴파일러를 두 번 이어서 만들면 결과가 같고, 패치는 닿을 수 없는 crate 199개와 공식 소스를 컴파일한 결과를 바꾸지 않으며, 하려던 일을 한다 (`chain/README.md`). 끝나면 그 컴파일러가 도구 폴더에 있다. `quick` 에는 없고, 그때 `units` 는 도구 폴더가 없으면 패치의 동작 테스트를 건너뛴 수로 센다 |
+| `patched` | 패치한 컴파일러를 두 번 이어서 만들면 결과가 같고, 패치는 닿을 수 없는 crate 197개와 공식 소스를 컴파일한 결과를 바꾸지 않으며, 하려던 일을 한다 (`chain/README.md`). 끝나면 그 컴파일러가 도구 폴더에 있다. `quick` 에는 없고, 그때 `units` 는 도구 폴더가 없으면 패치의 동작 테스트를 건너뛴 수로 센다 |
 | `csig` | Rattle 이 C 함수를, C 가 Rattle 함수를 부를 때 값이 clang 과 같은 위치로 간다: 무작위 서명 (두 방향), `objc_msgSend` 서명 84개, 공식 `tests/ffi` 의 셋 (`judge/csig/README.md`). 이 작업 트리의 도구 폴더가 있어야 한다 |
 | `enter` | C 가 Rattle 함수를 부르는 프로그램: 공식 `tests/ffi` 의 넷, C 가 만든 스레드 1,000개의 스레드 로컬과 힙, 그 스레드의 스택 오버플로 40가지, ThreadSanitizer, `main` 이 없는 라이브러리 (`judge/enter/README.md`). 이 작업 트리의 도구 폴더가 있어야 한다 |
 | `crash` | 실패한 프로그램의 크래시 보고서에 함수의 이름이 순서대로 있고, 검사 50개를 `atos` 가 맞는 파일과 줄로 찾는다 (`probes/crash/README.md`). `quick` 에는 없고, Time Profiler 는 `adoption` 에만 있다 |

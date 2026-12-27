@@ -1,6 +1,7 @@
 /* Builds the compiler of the official source with our patches, and puts it into the toolchain of this worktree.
  * usage: node chain/patched.ts [--compare] [--jobs COUNT]
- * The official compiler builds it first. Then it builds itself twice, and those two builds have to be the same, byte for byte.
+ * The official compiler builds it first. Then it builds itself twice, and those two builds have to be the same, byte for byte. Of
+ * its own crates without `unsafe`, LLVM is told what they borrow, as it is of those of any program.
  * With `--compare` it also compiles each crate that no patch can reach to x86-64 code, and compares all files of those with the
  * reference pack. Only the first line of a file may differ, which names the compiler. */
 import { mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
@@ -29,8 +30,13 @@ const REPOSITORY = join(import.meta.dirname, '..');
 const PATCHES = join(REPOSITORY, 'patches');
 const WORK = join(REPOSITORY, 'build/patched');
 
-/** The builds after the one of the official compiler, whose names are those of their folders. */
-const BUILDS = ['first', 'second', 'third'] as const;
+/** The builds after the one of the official compiler, whose names are those of their folders. The official compiler makes the first,
+ * and knows none of the options of the patches. */
+const BUILDS = [
+  { name: 'first', hasReferences: false },
+  { name: 'second', hasReferences: true },
+  { name: 'third', hasReferences: true },
+] as const;
 
 /** The crate that has the hash of all others' sources. */
 const HASH_CRATE = 'compiler_source';
@@ -101,6 +107,14 @@ function stepsFor(steps: readonly OfficialStep[], crates: readonly OfficialCrate
   return steps.filter(({ file }) => files.has(file));
 }
 
+/** The same step, which also writes what MIR leaves out of the functions of a crate if it writes their MIR. */
+function withReferences(step: OfficialStep): OfficialStep {
+  const { file, args } = step;
+  const [kind, ...rest] = args;
+  if (kind !== 'bodies') return step;
+  return { ...step, args: [kind, '--references-output', `build/${file.replace(/bodies$/, 'references')}`, ...rest] };
+}
+
 /** Has a compiler run steps in a folder of `layOut`. Throws with what it says if it can't. */
 async function compileWith(rattle: string, cwd: string, steps: readonly OfficialStep[], jobs: number): Promise<Cost> {
   const errors: string[] = [];
@@ -146,11 +160,12 @@ async function buildPatched(jobs: number, isCompared: boolean): Promise<void> {
   const steps = officialSteps(crates, join(packFolder(), 'image'));
   let parts = await buildOfficial();
   let [before, after] = [new Map<string, string>(), new Map<string, string>()];
-  for (const name of BUILDS) {
+  const own = stepsFor(steps, crates, false);
+  for (const { name, hasReferences } of BUILDS) {
     const cwd = layOut(join(WORK, name), sources);
-    const cost = await compileWith(parts.rattle, cwd, stepsFor(steps, crates, false), jobs);
+    const cost = await compileWith(parts.rattle, cwd, hasReferences ? own.map(withReferences) : own, jobs);
     console.log(`the ${name} build: ${describeCost(cost)} in the largest process`);
-    parts = await buildNative(join(cwd, 'build/stage5'), join(WORK, name, 'native'));
+    parts = await buildNative(join(cwd, 'build/stage5'), join(WORK, name, 'native'), hasReferences);
     [before, after] = [after, describeBuild(parts)];
   }
   const problems = differences(before, after);

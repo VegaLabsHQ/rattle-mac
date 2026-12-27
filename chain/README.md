@@ -35,12 +35,12 @@ M5 Pro 15코어, 24 GB 에서 `/usr/bin/time -l` 로 측정한 값이다 (2026-1
 `node chain/patched.ts` 는 공식 소스에 `patches/` 의 번호가 있는 패치를 적용한 컴파일러를 만든다. 패치가 하는 일과 바꾼 파일마다의 이유는 `ORIGINS.md` 에 있다.
 
 1. 공식 소스의 사본에 패치를 적용하고 새 소스 해시를 계산한다 (공식 `bootstrap/steps.sh` 의 `hash_compiler` 와 같은 방법). 컴파일러는 이 해시를 자기가 쓰는 파일의 첫 줄에 적고, 해시가 다른 파일은 읽지 않는다. 해시가 `pins/pins.json` 의 `patched.sourceHash` 와 다르면 멈춘다.
-2. 공식 컴파일러로 이 소스를 컴파일해 첫 컴파일러를 만들고, 나온 컴파일러로 두 번 더 만든다. 마지막 두 빌드의 파일 627개와 실행 파일이 바이트까지 같아야 한다.
+2. 공식 컴파일러로 이 소스를 컴파일해 첫 컴파일러를 만들고, 나온 컴파일러로 두 번 더 만든다. 이 두 번은 crate 마다 `.references` 파일도 쓰므로, `unsafe` 가 없는 crate 의 참조를 LLVM 에 알린 컴파일러가 나온다 (`RULES.md` 의 "참조의 보장"). 마지막 두 빌드의 파일 836개와 실행 파일이 바이트까지 같아야 한다.
 3. 도구 폴더 `build/toolchain/` 을 새로 만든다 (`chain/toolchain.ts`): `bin/rattle`, `bin/vrc`, `runtime/` (오브젝트), `library/` (표준 라이브러리 일곱 crate 의 interface, codegen-interface, bodies), `harness/` (공식 테스트 하네스). 라이브러리도 패치한 컴파일러가 쓴 것이다.
 
 패치가 다른 것을 바꾸지 않았는지는 두 가지로 확인한다. 검사 단계 `change` 의 항목 `patched` 가 둘 다 돌린다.
 
-- `node chain/patched.ts --compare`: 패치가 바꾼 crate 와 그 위의 crate 를 crate 그래프에서 계산한다 (지금은 여섯과 넷). 나머지 199개는 x86-64 오브젝트까지 만들어 파일 796개를 참조 팩과 비교한다. 첫 줄의 해시만 다를 수 있다.
+- `node chain/patched.ts --compare`: 패치가 바꾼 crate 와 그 위의 crate 를 crate 그래프에서 계산한다 (지금은 여덟과 넷). 나머지 197개는 x86-64 오브젝트까지 만들어 파일 788개를 참조 팩과 비교한다. 첫 줄의 해시만 다를 수 있다.
 - `node chain/reproduce.ts --compiler build/toolchain/bin/rattle --other-compiler-line`: 패치한 컴파일러로 패치하지 않은 공식 소스를 컴파일한다. 첫 줄의 해시는 `pins.json` 의 것이어야 하고 나머지는 팩과 바이트까지 같아야 한다. 연결한 실행 파일에는 컴파일러의 해시가 없으므로 공개 SHA-256 이 그대로 나온다.
 
 패치를 고칠 때는 이렇게 한다.
@@ -54,7 +54,7 @@ M5 Pro 15코어, 24 GB 에서 `/usr/bin/time -l` 로 측정한 값이다 (2026-1
 |---|---|---|
 | 컴파일러가 자기 crate 209개를 컴파일 (빌드마다 한 번, 모두 세 번) | 5 ~ 6초 | 프로세스 하나에 0.2 GB, 한 번에 최대 15개 |
 | 맥의 기계어로 번역, 컴파일, 연결 (공식 컴파일러까지 모두 네 번) | 34 ~ 45초 | 3.0 GB |
-| `--compare` 가 crate 199개를 다시 컴파일하고 비교 | 51초 | 프로세스 하나에 0.5 GB, 한 번에 최대 8개 |
+| `--compare` 가 crate 197개를 다시 컴파일하고 비교 | 51초 | 프로세스 하나에 0.5 GB, 한 번에 최대 8개 |
 | 전체 (`--compare` 포함) | 3분 37초 ~ 4분 8초 | 3.0 GB |
 | 항목 `patched` 전체 | 6분 44초, 다른 작업이 함께 돌 때 | 3.0 GB |
 

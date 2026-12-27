@@ -26,7 +26,7 @@ async function reproduce(): Promise<Counts> {
 
 /** The other tests are skipped where there is no such toolchain, but here there is one. */
 async function behave(): Promise<Counts> {
-  const counts = await nodeTest(['chain/test/patched.test.ts']);
+  const counts = await nodeTest(['chain/test/patched.test.ts', 'chain/test/references.test.ts']);
   if (counts['skipped'] !== undefined) throw new Error(`${counts['skipped']} tests were skipped`);
   return counts;
 }

@@ -21,6 +21,8 @@ export interface CrateRequest {
 export interface MirRequest extends CrateRequest {
   /** The file to write */
   readonly bodies: string;
+  /** The file for what MIR leaves out of the functions, if that is wanted. Only a compiler with our patches writes it */
+  readonly references?: string;
 }
 
 /** The files that a crate is checked and laid out by where others use it. */
@@ -38,7 +40,8 @@ async function compile({ rattle, library }: Toolchain, step: string, request: Cr
 
 /** Has the compiler of a toolchain write the MIR of a crate. Throws with its errors if it can't. */
 export function compileToMir(toolchain: Toolchain, request: MirRequest): Promise<void> {
-  return compile(toolchain, 'bodies', request, ['--output', request.bodies]);
+  const { bodies, references } = request;
+  return compile(toolchain, 'bodies', request, ['--output', bodies, ...(references === undefined ? [] : ['--references-output', references])]);
 }
 
 /** Writes what other crates need of a crate. */

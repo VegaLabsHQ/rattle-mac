@@ -45,13 +45,15 @@ function emptyFolder(folder: string): string {
 }
 
 /** Makes the compiler that runs here of a compiler's own MIR: the `.bodies` files that a stage of its build wrote to a folder. It
- * works in another folder, which it makes anew, and leaves the compiler there. */
-export async function buildNative(stage: string, work: string): Promise<ToolchainParts> {
+ * works in another folder, which it makes anew, and leaves the compiler there. A compiler with our patches also writes `.references`
+ * files, by which LLVM knows more of the crates without `unsafe`. */
+export async function buildNative(stage: string, work: string, hasReferences: boolean): Promise<ToolchainParts> {
   const antt = await ensureAntt();
   const modules = join(emptyFolder(work), 'modules');
-  const bodies = officialCrates(crateSources()).map((crate) => join(stage, `${crate.name}.bodies`));
+  const kinds = ['bodies', ...(hasReferences ? ['references'] : [])];
+  const files = kinds.flatMap((kind) => officialCrates(crateSources()).map((crate) => join(stage, `${crate.name}.${kind}`)));
   const costs: Record<string, Cost> = {};
-  costs['translate'] = await translateModules(ensureTranslator(), 'rattle', modules, bodies);
+  costs['translate'] = await translateModules(ensureTranslator(), 'rattle', modules, files);
   const compiled = await compileModules(modules, 'O2', join(work, 'objects'));
   costs['compile'] = compiled.cost;
   const runtime = await compileRuntime(join(work, 'runtime'));
@@ -64,7 +66,7 @@ export async function buildNative(stage: string, work: string): Promise<Toolchai
 /** Builds the official compiler from the reference pack, and first checks every file of that and of the Apple tools. */
 export async function buildOfficial(): Promise<ToolchainParts> {
   ensurePinnedApple();
-  return buildNative(join(ensurePinnedPack().folder, 'stage5'), join(WORK, 'compiler'));
+  return buildNative(join(ensurePinnedPack().folder, 'stage5'), join(WORK, 'compiler'), false);
 }
 
 /** Runs a program without input. Gives what it printed and how it ended, as a shell says it. */

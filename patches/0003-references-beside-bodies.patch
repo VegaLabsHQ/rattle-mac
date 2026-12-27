@@ -1,0 +1,738 @@
+The step `bodies` takes `--references-output FILE`. MIR has one type for every pointer, so a backend can't tell a `&mut T` from a raw
+pointer, and has to assume that any two overlap. The file says which parameters of the crate's functions are written as `&mut T`,
+`&T`, `&mut [T]` or `&[T]`, and gives `T` in MIR's terms. It also says whether the word `unsafe` is anywhere in the crate or in what
+macros wrote there, since only code with that word can break what a reference promises. What the default allocator adds to every
+program doesn't count. The MIR stays as it was, byte for byte.
+
+diff --git a/rattle/compiler/cli/rattle/src/bodies.rt b/rattle/compiler/cli/rattle/src/bodies.rt
+index 6599a913d159..8697cd6c4053 100644
+--- a/rattle/compiler/cli/rattle/src/bodies.rt
++++ b/rattle/compiler/cli/rattle/src/bodies.rt
+@@ -11,7 +11,7 @@ use cli::arguments::{Arguments, Level};
+ use cli::exports::{self, Export};
+ use cli::header::Kind;
+ use cli::steps::{add_own_versions, check_layouts, check_versions, open_for_linking};
+-use cli::{disk, messages, render};
++use cli::{disk, messages, references, render};
+ use codegen::BuildError;
+ use limits::CompilationConfig;
+ use link_versions::Versions;
+@@ -31,6 +31,9 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
+     if let Some(path) = arguments.export_output {
+         disk::remove_old(path)?;
+     }
++    if let Some(path) = arguments.references_output {
++        disk::remove_old(path)?;
++    }
+     let (mut session, mut versions) = open_for_linking(arguments, pool)?;
+     let outcome = session.bodies_and_interfaces(pool);
+     check_layouts(arguments, &session)?;
+@@ -48,6 +51,13 @@ pub fn bodies(arguments: &Arguments<'_>, pool: &Pool) -> Result<(), String> {
+         write_export(path, &versions, exported, arguments.limits)?;
+     }
+ 
++    if let Some(path) = arguments.references_output {
++        match session.references(pool) {
++            Ok(found) => references::write(path, &parts.0, &found)?,
++            Err(errors) => return Err(render::errors(&session, &errors)),
++        }
++    }
++
+     // The process is about to exit, so freeing these would only waste time.
+     let outcome = exports::write(arguments.output, versions, arguments.limits, parts);
+     std::mem::forget((session, bodies));
+diff --git a/rattle/compiler/cli/src/arguments.rt b/rattle/compiler/cli/src/arguments.rt
+index e1199b379ea5..d532215e09eb 100644
+--- a/rattle/compiler/cli/src/arguments.rt
++++ b/rattle/compiler/cli/src/arguments.rt
+@@ -58,6 +58,8 @@ options:
+   --codegen-interface FILE  the codegen interface of a dependency
+   --codegen-output FILE     where the interface step also writes the codegen interface
+   --export-output FILE      where the bodies step also writes what `export` would
++  --references-output FILE  where the bodies step also writes which parameters are references, and
++                            whether the crate has the word `unsafe`; no step here reads that
+   --image FILE              what the system's linker made of the imports, foreign code and libc
+   --axiom PATH              let a verdict with an --image or --mir take the contracts of the foreign
+                             functions in a crate or MODULE::*, or of this one, as axioms
+@@ -198,6 +200,7 @@ pub struct Arguments<'a> {
+     pub codegen_interfaces: Vec<&'a str>,
+     pub codegen_output: Option<&'a str>,
+     pub export_output: Option<&'a str>,
++    pub references_output: Option<&'a str>,
+     pub image: Option<&'a str>,
+     pub axioms: Vec<&'a str>,
+     /// Their names have dots, unlike a foreign function's path.
+@@ -256,6 +259,7 @@ impl<'a> Arguments<'a> {
+             codegen_interfaces: Vec::new(),
+             codegen_output: None,
+             export_output: None,
++            references_output: None,
+             image: None,
+             axioms: Vec::new(),
+             logic_axioms: Vec::new(),
+@@ -347,6 +351,9 @@ impl<'a> Arguments<'a> {
+         if arguments.export_output.is_some() && !matches!(arguments.step, Step::Bodies) {
+             return Err(String::from("error: only `bodies` takes `--export-output`"));
+         }
++        if arguments.references_output.is_some() && !matches!(arguments.step, Step::Bodies) {
++            return Err(String::from("error: only `bodies` takes `--references-output`"));
++        }
+         if arguments.codegen_output.is_some() && !matches!(arguments.step, Step::Interface) {
+             return Err(String::from("error: only `interface` takes `--codegen-output`"));
+         }
+@@ -428,6 +435,14 @@ impl<'a> Arguments<'a> {
+ 
+     fn check_outputs(&self) -> Result<(), String> {
+         let overwrites = |path: &str| format!("error: writing {path} would overwrite an input");
++        if let Some(path) = self.references_output {
++            if self.may_read(path) {
++                return Err(overwrites(path));
++            }
++            if path == self.output || self.export_output == Some(path) {
++                return Err(format!("error: two outputs are {path}"));
++            }
++        }
+         match self.codegen_output.or(self.export_output) {
+             _ if self.may_read(self.output) => Err(overwrites(self.output)),
+             Some(path) if self.may_read(path) => Err(overwrites(path)),
+@@ -602,6 +617,12 @@ impl<'a> Arguments<'a> {
+             "--codegen-interface" => self.codegen_interfaces.push(value),
+             "--export-output" if value.ends_with(".rtg") => self.export_output = Some(value),
+             "--export-output" => return Err(format!("error: {value} doesn't end in `.rtg`")),
++            "--references-output" if value.ends_with(".references") => {
++                self.references_output = Some(value)
++            }
++            "--references-output" => {
++                return Err(format!("error: {value} doesn't end in `.references`"));
++            }
+             "--codegen-output" if value.ends_with(".rtc") => self.codegen_output = Some(value),
+             "--codegen-output" => return Err(format!("error: {value} doesn't end in `.rtc`")),
+             "--if-io-tests" => self.if_io_tests.push(value),
+diff --git a/rattle/compiler/cli/src/header.rt b/rattle/compiler/cli/src/header.rt
+index 365adf8694c2..2353376d6476 100644
+--- a/rattle/compiler/cli/src/header.rt
++++ b/rattle/compiler/cli/src/header.rt
+@@ -15,6 +15,8 @@ pub enum Kind {
+     Mir,
+     /// A crate's bodies, or those that it exports.
+     Bodies,
++    /// What a crate's bodies leave out of its functions' parameters. It has no versions.
++    References,
+     Object,
+     /// Contracts, a theorem, or a file beside them.
+     Proof,
+@@ -27,18 +29,24 @@ impl Kind {
+             Kind::CodegenInterface => "codegen-interface",
+             Kind::Mir => "mir",
+             Kind::Bodies => "bodies",
++            Kind::References => "references",
+             Kind::Object => "object",
+             Kind::Proof => "proof",
+         }
+     }
+ }
+ 
+-pub fn new(kind: Kind, versions: Versions) -> Vec<u8> {
++/// The first line alone.
++pub fn line(kind: Kind) -> Vec<u8> {
+     let header = Header {
+         compiler: SOURCE_HASH,
+         kind: kind.name().as_bytes(),
+     };
+-    let mut file = header.to_bytes();
++    header.to_bytes()
++}
++
++pub fn new(kind: Kind, versions: Versions) -> Vec<u8> {
++    let mut file = line(kind);
+     file_header::push_versions(&mut file, &versions.into_bytes());
+     file
+ }
+diff --git a/rattle/compiler/cli/src/lib.rt b/rattle/compiler/cli/src/lib.rt
+index d698f02f8920..617688870f10 100644
+--- a/rattle/compiler/cli/src/lib.rt
++++ b/rattle/compiler/cli/src/lib.rt
+@@ -19,6 +19,7 @@ pub mod exports;
+ pub mod header;
+ pub mod messages;
+ pub mod mir_file;
++pub mod references;
+ pub mod render;
+ mod source_hash;
+ pub mod steps;
+diff --git a/rattle/compiler/cli/src/references.rt b/rattle/compiler/cli/src/references.rt
+new file mode 100644
+index 000000000000..febc8ed37a74
+--- /dev/null
++++ b/rattle/compiler/cli/src/references.rt
+@@ -0,0 +1,49 @@
++// SPDX-License-Identifier: Apache-2.0
++
++//! What `bodies` leaves out of a crate's functions: which parameters are references, and to what. It is
++//! for a backend other than ours, so nothing here reads the file.
++//!
++//! After the first line come the checksum that ends the encoded bodies, so that no one takes the file
++//! for that of other bodies, and whether the crate has the word `unsafe`. Then comes the list of the functions.
++//! Each of the two parts ends with a checksum.
++
++use crate::disk;
++use crate::header::{self, Kind};
++use driver::References;
++use encoding::SharedBytes;
++use lower::Passing;
++
++/// The last bytes of `bodies` are its checksum.
++#[unconfined]
++pub fn write(path: &str, bodies: &[u8], found: &References) -> Result<(), String> {
++    let (_, checksum) = bodies.split_at(bodies.len().saturating_sub(8));
++    let mut start = checksum.to_vec();
++    start.push(found.has_unsafe as u8);
++
++    let mut functions = Vec::with_capacity(found.functions.len());
++    for it in &found.functions {
++        let mut passing = Vec::with_capacity(it.passing.len());
++        for kind in &it.passing {
++            passing.push(code_of(*kind));
++        }
++        functions.push((
++            it.id,
++            (SharedBytes::from_vec(passing), it.pointees.clone()),
++        ));
++    }
++
++    let mut file = header::line(Kind::References);
++    file.extend_from_slice(&encoding::with_checksum(start));
++    file.extend_from_slice(&encoding::list_to_bytes(&functions, 0));
++    disk::write(path, &file)
++}
++
++fn code_of(kind: Passing) -> u8 {
++    match kind {
++        Passing::Other => 0,
++        Passing::Unique => 1,
++        Passing::Shared => 2,
++        Passing::UniqueSlice => 3,
++        Passing::SharedSlice => 4,
++    }
++}
+diff --git a/rattle/compiler/driver/src/bodies.rt b/rattle/compiler/driver/src/bodies.rt
+index 1e1dddb168ec..967d7aa46fcc 100644
+--- a/rattle/compiler/driver/src/bodies.rt
++++ b/rattle/compiler/driver/src/bodies.rt
+@@ -9,6 +9,7 @@ use crate::Session;
+ use crate::back::foreign::ForeignHeaders;
+ use crate::checked::Checked;
+ use crate::error::Diagnostic;
++use crate::macros::has_unsafe;
+ use crate::outputs::built_in_ids;
+ use base::ItemId;
+ use codegen::{Named, Unit};
+@@ -22,6 +23,16 @@ use std::collections::HashSet;
+ use std::sync::Arc;
+ use types::{Implementation, Inline, Item, ItemKind, Items, Tested};
+ 
++/// What the bodies leave out of the crate's functions, for a backend other than ours.
++#[derive(Drop)]
++pub struct References {
++    /// Whether the word `unsafe` is anywhere in the crate, after conditions have taken out what doesn't
++    /// count, or in what a macro wrote there. The default allocator, which every program gets, is left out.
++    pub has_unsafe: bool,
++    /// One for each function that takes a reference.
++    pub functions: Vec<lower::References>,
++}
++
+ impl Session {
+     pub fn bodies(&mut self, pool: &Pool) -> Result<Bodies, Vec<Diagnostic>> {
+         Ok(self.bodies_and_interfaces(pool)?.0)
+@@ -41,6 +52,23 @@ impl Session {
+         Ok((bodies, interface, layouts))
+     }
+ 
++    /// Costs little after [`Self::bodies`].
++    pub fn references(&mut self, pool: &Pool) -> Result<References, Vec<Diagnostic>> {
++        let batches = self.check_layouts(pool)?;
++        let expansions = &self.passes.scope.expansions;
++        let has_unsafe = self.modules.iter().any(|it| has_unsafe(it.file()))
++            || expansions.iter().any(|it| !it.is_default_allocator && has_unsafe(&it.file))
++            || batches.iter().any(|batch| batch.has_unsafe);
++        let mut functions = Vec::new();
++        for batch in &batches {
++            functions.extend_from_slice(&batch.references);
++        }
++        Ok(References {
++            has_unsafe,
++            functions,
++        })
++    }
++
+     /// Also gives the codegen interface.
+     fn named_roots(
+         &mut self,
+diff --git a/rattle/compiler/driver/src/checked.rt b/rattle/compiler/driver/src/checked.rt
+index 817d7298a2a6..887c4171298c 100644
+--- a/rattle/compiler/driver/src/checked.rt
++++ b/rattle/compiler/driver/src/checked.rt
+@@ -17,7 +17,7 @@ use codegen::{Named, Unit};
+ use elaborate::Elaborated;
+ use field_order::SimpleTypes;
+ use held::Holdings;
+-use lower::Lowered;
++use lower::{Lowered, References};
+ use mir::{PackedDeclaration, PackedFunction};
+ use std::sync::Arc;
+ use typeck::Tree;
+@@ -42,6 +42,9 @@ pub struct Checked {
+     pub(crate) promises: Vec<Promise>,
+     /// The locations that its panics print. A one-shot build records none.
+     pub(crate) printed: Vec<Printed>,
++    pub(crate) references: Vec<References>,
++    /// Whether a macro that one of its bodies calls wrote `unsafe` there.
++    pub(crate) has_unsafe: bool,
+     ghost has_functions: { All (λ it. it.functions.end ≤ length unit.functions) parts },
+     ghost has_declarations: {
+         All (λ it. it.declarations.end ≤ length unit.declarations) parts
+@@ -160,6 +163,13 @@ impl Checked {
+                 .zip(other.holders.iter())
+                 .all(|(a, b)| a.is_same(b))
+             && self.printed == other.printed
++            && self.has_unsafe == other.has_unsafe
++            && self.references.len() == other.references.len()
++            && self
++                .references
++                .iter()
++                .zip(other.references.iter())
++                .all(|(a, b)| a.is_same(b))
+             && self.headers.len() == other.headers.len()
+             && self
+                 .headers
+@@ -181,11 +191,14 @@ pub struct Gathering {
+     pub(crate) reals: Option<Vec<Real>>,
+     /// The bodies of a value, once it has been computed.
+     pub(crate) valued: Option<Box<Elaborated>>,
++    /// See [`Checked`].
++    pub(crate) has_unsafe: bool,
+     ended: Ended,
+     headers: Vec<OwnHeader>,
+     callees: Vec<ItemId>,
+     holders: Vec<Holder>,
+     promises: Vec<Promise>,
++    references: Vec<References>,
+ }
+ 
+ /// It is passed along by value at each step of an item, so it is boxed.
+@@ -204,11 +217,13 @@ impl Gathering {
+             simple_types: SimpleTypes::new(),
+             reals: None,
+             valued: None,
++            has_unsafe: false,
+             ended: Ended::new(item_count),
+             headers: Vec::new(),
+             callees: Vec::new(),
+             holders: Vec::new(),
+             promises: Vec::new(),
++            references: Vec::new(),
+         })
+     }
+ 
+@@ -264,7 +279,8 @@ impl Gathering {
+         scratch: &mut lower::Scratch,
+     ) {
+         let items = tested.items();
+-        let lowered = std::mem::replace(&mut self.lowered, Lowered::new());
++        let mut lowered = std::mem::replace(&mut self.lowered, Lowered::new());
++        self.references.append(&mut lowered.take_references());
+         add_callees(&lowered, &mut self.callees);
+         let positions = first_positions(local);
+         let view = View::new(items, local).indexed(LocalIndex::new(&positions));
+@@ -318,6 +334,8 @@ impl Gathering {
+             mut callees,
+             holders,
+             promises,
++            references,
++            has_unsafe,
+             ..
+         } = Box::into_inner(self);
+         add_callees(&lowered, &mut callees);
+@@ -346,6 +364,8 @@ impl Gathering {
+             holders,
+             promises,
+             printed,
++            references,
++            has_unsafe,
+         }
+     }
+ }
+diff --git a/rattle/compiler/driver/src/inspect.rt b/rattle/compiler/driver/src/inspect.rt
+index eae0583574a7..bc5ee03c4449 100644
+--- a/rattle/compiler/driver/src/inspect.rt
++++ b/rattle/compiler/driver/src/inspect.rt
+@@ -109,6 +109,7 @@ impl Session {
+                 parent: batch.module,
+                 span: member.span,
+                 origins,
++                is_default_allocator: false,
+             }),
+         )))
+     }
+diff --git a/rattle/compiler/driver/src/lib.rt b/rattle/compiler/driver/src/lib.rt
+index fef8d63023e9..54091c1c41b3 100644
+--- a/rattle/compiler/driver/src/lib.rt
++++ b/rattle/compiler/driver/src/lib.rt
+@@ -39,7 +39,7 @@ mod scratch;
+ mod session;
+ mod testing;
+ 
+-pub use bodies::{Edited, KeptBodies, add_crossings};
++pub use bodies::{Edited, KeptBodies, References, add_crossings};
+ pub use codegen_interface::without_signatures;
+ pub use error::{Diagnostic, Error, LackingField, Rule, Stop};
+ pub use expansion::CfgTarget;
+diff --git a/rattle/compiler/driver/src/macros.rt b/rattle/compiler/driver/src/macros.rt
+index e52b76cd18b5..0a71fb0a468b 100644
+--- a/rattle/compiler/driver/src/macros.rt
++++ b/rattle/compiler/driver/src/macros.rt
+@@ -21,7 +21,7 @@ use expansion::{Home, Origins};
+ use resolve::{Definitions, Expansion, Location};
+ use std::collections::HashMap;
+ use std::sync::Arc;
+-use syntax::{Call, Input, ItemKind, KeptItem, Kind, ParsedFile, Walk};
++use syntax::{Call, Input, ItemKind, KeptItem, Kind, ParsedFile, TokenKind, Walk};
+ 
+ /// A function with the calls in its body replaced.
+ #[derive(Drop)]
+@@ -35,6 +35,10 @@ impl ExpandedBody {
+         let file = function.file().clone();
+         Arc::new(ExpandedBody { file, origins })
+     }
++
++    pub fn has_unsafe(&self) -> bool {
++        has_unsafe(&self.file)
++    }
+ }
+ 
+ /// Whether its body has a `!` between a name and a bracket. That is nearly always a call.
+@@ -382,6 +386,17 @@ fn spellings(input: Input<'_>) -> Vec<Name> {
+     all
+ }
+ 
++/// Whether the word `unsafe` is anywhere in it. Each block, function, impl, attribute and foreign item that needs it has it.
++pub fn has_unsafe(file: &ParsedFile) -> bool {
++    match file.file().input().tokens() {
++        Some(tokens) => tokens
++            .iter()
++            .any(|(_, token)| token.kind() == Kind::Plain(TokenKind::Unsafe)),
++        // It was parsed, so this never happens.
++        None => true,
++    }
++}
++
+ /// Adds the calls and derives of one file to `located`, and gives the index of each one's expansion.
+ pub fn locate_sites(
+     expansions: &[Expansion],
+diff --git a/rattle/compiler/driver/src/passes.rt b/rattle/compiler/driver/src/passes.rt
+index 538d16a8ed0f..1bc670a15983 100644
+--- a/rattle/compiler/driver/src/passes.rt
++++ b/rattle/compiler/driver/src/passes.rt
+@@ -51,7 +51,7 @@ use known::{Admission, Listing, Marks, admit_item};
+ use locations::of_operations;
+ use lower::{Context, Lowered};
+ pub use lowering::{built_ins, is_in_table, lower_in_order};
+-use lowering::{initializer, lower_code, lower_held};
++use lowering::{initializer, lower_code, lower_held, note_references};
+ pub use made_up::{Claim, Claims, check_built_ins, check_owners};
+ use revealing::reveal_bodies;
+ pub(crate) use revealing::unrevealed;
+diff --git a/rattle/compiler/driver/src/passes/demands.rt b/rattle/compiler/driver/src/passes/demands.rt
+index 791af6bb0bca..31e2ad7327f6 100644
+--- a/rattle/compiler/driver/src/passes/demands.rt
++++ b/rattle/compiler/driver/src/passes/demands.rt
+@@ -14,7 +14,7 @@ use super::stages::{Early, Typed, check_types};
+ use super::statics::{lower_statics, promoted_ids, static_of};
+ use super::{
+     Text, check_declaration, check_item, check_typed, check_whole, lower_code, lower_declaration,
+-    made_up,
++    made_up, note_references,
+ };
+ use crate::batch::{Kind, Member, kind_of};
+ use crate::checked::{Gathering, Output};
+@@ -749,6 +749,7 @@ fn begin(
+         own.is_some(),
+         out,
+     )?;
++    note_references(&mut scratch.lower, admitted, &promoted, out);
+ 
+     let in_const_blocks = elaborated.in_const_blocks();
+     let statics = lower_statics(scratch, admitted, &promoted, in_const_blocks, own)?;
+@@ -762,6 +763,7 @@ fn end_expansion<'a>(
+     mut out: Output,
+ ) -> Step<'a> {
+     out.note_expansion(id, &body);
++    out.has_unsafe |= body.has_unsafe();
+     Step::Done(note_body(out, first, &body))
+ }
+ 
+diff --git a/rattle/compiler/driver/src/passes/lowering.rt b/rattle/compiler/driver/src/passes/lowering.rt
+index 856113e91595..6941a99037ff 100644
+--- a/rattle/compiler/driver/src/passes/lowering.rt
++++ b/rattle/compiler/driver/src/passes/lowering.rt
+@@ -87,6 +87,22 @@ pub(super) fn lower_code(
+     Ok(())
+ }
+ 
++/// For a backend other than ours. MIR is the same without them.
++pub(super) fn note_references(
++    scratch: &mut lower::Scratch,
++    admitted: &Admission<'_>,
++    promoted: &HashSet<ItemId>,
++    out: &mut Lowered,
++) {
++    for &(id, body) in &admitted.bodies {
++        if let known::Body::Function(function) = body
++            && !promoted.contains(&id)
++        {
++            Context::note_references(function, function.items().in_mir(id), scratch, out);
++        }
++    }
++}
++
+ fn lower_local_items(
+     view: InView<'_>,
+     local: &[Item],
+diff --git a/rattle/compiler/lower/src/context.rt b/rattle/compiler/lower/src/context.rt
+index adb076a58ab0..693bf08878c6 100644
+--- a/rattle/compiler/lower/src/context.rt
++++ b/rattle/compiler/lower/src/context.rt
+@@ -6,6 +6,7 @@
+ ghost { from Rattle.lower.types use context-Error as Error };
+ ghost { from Rattle.types.specs.Internal.LocalIndex use IsIndexOf };
+ 
++use crate::references::References;
+ use base::ItemId;
+ use mir::{Declaration, Function, PackedDeclaration, PackedFunction};
+ use types::{Implementation, Item, ItemKind, Items, LangItem, LocalIndex, View};
+@@ -53,6 +54,7 @@ pub struct Lowered {
+     functions: Vec<(ItemId, PackedFunction)>,
+     declarations: Vec<(ItemId, PackedDeclaration)>,
+     generic_calls: Vec<(ItemId, ItemId)>,
++    references: Vec<References>,
+ }
+ 
+ impl Lowered {
+@@ -67,6 +69,7 @@ impl Lowered {
+             functions: Vec::new(),
+             declarations: Vec::new(),
+             generic_calls: Vec::new(),
++            references: Vec::new(),
+         }
+     }
+ 
+@@ -111,6 +114,21 @@ impl Lowered {
+         self.generic_calls.push((caller, callee));
+     }
+ 
++    pub(crate) fn add_references(&mut self, found: References)
++        ensures functions { self.new.functions ≡ self.old.functions }
++        ensures declarations { self.new.declarations ≡ self.old.declarations }
++    {
++        self.references.push(found);
++    }
++
++    /// Those of its functions, and leaves it without them.
++    pub fn take_references(&mut self) -> Vec<References>
++        ensures functions { self.new.functions ≡ self.old.functions }
++        ensures declarations { self.new.declarations ≡ self.old.declarations }
++    {
++        std::mem::replace(&mut self.references, Vec::new())
++    }
++
+     pub(crate) fn define(&mut self, id: ItemId, function: &Function<'_>)
+         ensures functions {
+             self.new.functions ≡ self.old.functions ++ [ (id, function.now) ]
+diff --git a/rattle/compiler/lower/src/lib.rt b/rattle/compiler/lower/src/lib.rt
+index 70b8e2386b54..526f3a8943ef 100644
+--- a/rattle/compiler/lower/src/lib.rt
++++ b/rattle/compiler/lower/src/lib.rt
+@@ -24,6 +24,7 @@ mod foreign_call;
+ mod headers;
+ mod item;
+ mod openings;
++mod references;
+ mod statics;
+ mod supplied;
+ mod tags;
+@@ -36,3 +37,4 @@ pub use emitter::Scratch;
+ pub use erasure::Erasure;
+ pub use headers::{Header, Kind, Signature};
+ pub use openings::{Numbering, Opening, Scope, Unopened};
++pub use references::{Passing, References};
+diff --git a/rattle/compiler/lower/src/references.rt b/rattle/compiler/lower/src/references.rt
+new file mode 100644
+index 000000000000..98ffc786e221
+--- /dev/null
++++ b/rattle/compiler/lower/src/references.rt
+@@ -0,0 +1,134 @@
++// SPDX-License-Identifier: Apache-2.0
++
++//! What MIR leaves out of a function's parameters: which of them are references, and to what. In MIR a
++//! reference is a pointer like any other. Another backend can use what the borrow checker knows of
++//! it, so this goes beside the MIR, and not into it.
++
++use crate::erasure::Erasure;
++use crate::{Context, Error, Lowered, Scratch};
++use base::ItemId;
++use body::{Home, Ranged, Variable};
++use known::Function;
++use mir::{List, PackedFunction};
++use types::{Access, Head, LangItem, Table, Ty};
++
++/// How a function takes a parameter, as its type is written.
++#[derive(Clone, Copy, PartialEq, Eq)]
++pub enum Passing {
++    /// In any other way than these.
++    Other,
++    /// `&mut T`
++    Unique,
++    /// `&T`
++    Shared,
++    /// `&mut [T]`
++    UniqueSlice,
++    /// `&[T]` or `&str`
++    SharedSlice,
++}
++
++/// The parameters of a function with a body, as the source has them.
++#[derive(Clone, Drop)]
++pub struct References {
++    pub id: ItemId,
++    /// One for each parameter that the function has in MIR.
++    pub passing: Vec<Passing>,
++    /// It has the function's generic parameters, and terms of its own. Its parameters are what those of
++    /// the function point to, with `()` for one that is no reference. It has no body.
++    pub pointees: PackedFunction,
++}
++
++impl References {
++    pub fn is_same(&self, other: &References) -> bool {
++        self.id == other.id
++            && self.passing == other.passing
++            && self.pointees.is_same(&other.pointees)
++    }
++}
++
++impl<'a> Context<'a> {
++    /// Call this after `function_with_openings`, with the same arguments. It adds nothing for a function that
++    /// takes no reference.
++    pub fn note_references(
++        admitted: Function<'_>,
++        id: ItemId,
++        scratch: &mut Scratch,
++        out: &mut Lowered,
++    ) {
++        let context = Context::new(admitted.items(), admitted.local(), admitted.index());
++        // A function that opens a `dyn` has other generic parameters in MIR than in its table.
++        let all = admitted.body().generics().parameters().len();
++        if matches!(context.find(id), Some(item) if item.generics().parameters().len() < all) {
++            return;
++        }
++        // It is only a hint, so a type that MIR can't have leaves the function without one. If the
++        // function needs that type itself, lowering has failed already.
++        if let Ok(Some(found)) = context.references_in(id, admitted.body(), &mut scratch.erasure) {
++            out.add_references(found);
++        }
++    }
++
++    fn references_in(
++        &self,
++        id: ItemId,
++        function: Ranged<'_>,
++        erasure: &mut Erasure,
++    ) -> Result<Option<References>, Error> {
++        let table = function.table();
++        let (mut passing, mut found) = (Vec::new(), Vec::new());
++        for index in 0..function.parameter_count() {
++            let declaration = function.declaration(Variable::from_index(index));
++            let (kind, pointee) = match declaration.home {
++                Home::InLocal => self.passing_of(table, declaration.ty),
++                _ => (Passing::Other, None),
++            };
++            passing.push(kind);
++            found.push(pointee);
++        }
++        if passing.iter().all(|kind| *kind == Passing::Other) {
++            return Ok(None);
++        }
++
++        erasure.start(self, function.generics().parameters(), table)?;
++        let mut pointees = Vec::new();
++        for (kind, pointee) in passing.iter().zip(found.iter()) {
++            pointees.push(match pointee {
++                Some(ty) => erasure.add_type(self, table, *ty)?,
++                None if *kind == Passing::SharedSlice => mir::Ty::Int(mir::IntTy::U8),
++                None => mir::Ty::Unit,
++            });
++        }
++        Ok(Some(References {
++            id,
++            passing,
++            pointees: PackedFunction::new(&mir::Function {
++                generics: erasure.generics(),
++                parameters: List::new(&pointees),
++                result: mir::Ty::Unit,
++                variables: List::empty(),
++                entry: mir::Entry::Start,
++                body: mir::Body::empty(),
++            }),
++        }))
++    }
++
++    /// Also gives what it points to, but for a `&str`, whose table may lack `u8`.
++    fn passing_of(&self, table: &Table, ty: Ty) -> (Passing, Option<Ty>) {
++        let passing = match table.head_at(ty) {
++            Head::Reference(Access::Unique) => Passing::Unique,
++            Head::Reference(Access::Shared) => Passing::Shared,
++            Head::Named(id) if self.items.lang(LangItem::MutSlice) == Some(id) =>
++                Passing::UniqueSlice,
++            Head::Named(id) if self.items.lang(LangItem::RefSlice) == Some(id) =>
++                Passing::SharedSlice,
++            Head::Named(id) if self.items.lang(LangItem::RefStr) == Some(id) => {
++                return (Passing::SharedSlice, None);
++            }
++            _ => return (Passing::Other, None),
++        };
++        match table.children_at(ty) {
++            &[pointee] => (passing, Some(pointee)),
++            _ => (Passing::Other, None),
++        }
++    }
++}
+diff --git a/rattle/compiler/resolve/src/macros.rt b/rattle/compiler/resolve/src/macros.rt
+index 593b9f2e4fd3..37d701d7ea06 100644
+--- a/rattle/compiler/resolve/src/macros.rt
++++ b/rattle/compiler/resolve/src/macros.rt
+@@ -59,6 +59,8 @@ pub struct Expansion {
+     pub parent: ItemId,
+     pub span: Span,
+     pub origins: Origins,
++    /// Whether it is the default allocator of a program, which no source asks for.
++    pub is_default_allocator: bool,
+ }
+ 
+ impl Expansion {
+@@ -619,12 +621,17 @@ fn add_expansion<'s>(
+     expanded.has_called |= !matches!(site.kind, SiteKind::Hoisted { .. });
+ 
+     let (file, module) = (Arc::new(file), site.module.clone());
++    // Its site is the last of all, and later rounds expand what it has written.
++    let mut last = expanded.expansions.iter().rev().take_while(|it| it.is_default_allocator);
++    let is_default_allocator =
++        matches!(site.kind, SiteKind::Program) || last.any(|it| it.id == site.source);
+     expanded.expansions.push(Expansion {
+         id,
+         file: file.clone(),
+         parent: site.source,
+         span: site.item.span(),
+         origins,
++        is_default_allocator,
+     });
+     expanded.sites.push((site, found));
+     (id, module, file)

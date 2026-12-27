@@ -91,4 +91,28 @@
 
 검증한 MIR 의 마지막 crate 에는 가져온 함수와 그 경계 기록이 함께 있다. 기록의 형식은 보통 MIR 의 것과 바이트까지 같다. 앞의 crate 에 같은 모양의 상수가 있으면 소스가 쓴 것이므로 경계 기록으로 읽지 않는다.
 
-패치한 다섯 crate (`expansion`, `driver`, `cli`, `prover`, `rattle`) 자신의 공식 증명은 다시 돌리지 않았다. 패치가 더한 함수가 공식 `specs/Allows.antt` 에 없으므로 그대로는 통과하지 않을 수 있다. 우리는 이 증명을 쓰지 않는다.
+### `0003-references-beside-bodies.patch`
+
+`bodies` 단계가 `--references-output FILE` 을 받게 한다. MIR 은 모든 포인터의 타입이 같아서 다른 번역기는 `&mut T` 를 일반 포인터와 구별할 수 없고, 어떤 포인터 둘이든 겹칠 수 있다고 보아야 한다. 이 파일은 함수마다 어느 매개변수가 소스에서 `&mut T`, `&T`, `&mut [T]`, `&[T]` 인지와 `T` 가 무엇인지, 그리고 crate 에 `unsafe` 가 있는지를 적는다. MIR 과 `.bodies` 파일은 바이트까지 그대로다. 파일의 형식은 `translate/src/file/references.rs` 에 있고, 쓰는 방법은 `translate/README.md` 의 "참조의 보장" 에 있다.
+
+- `rattle/compiler/lower/src/references.rt`: 새 파일. 함수의 매개변수 타입에서 참조를 찾고, 가리키는 타입을 MIR 의 타입으로 바꾼다. MIR 로 바꾸면 참조였다는 것이 없어지므로 바꾸는 단계에서 해야 한다.
+- `rattle/compiler/lower/src/lib.rt`: 새 모듈을 더하고 두 타입을 공개한다.
+- `rattle/compiler/lower/src/context.rt`: 함수를 MIR 로 바꾼 결과에 이 목록을 함께 담는다.
+- `rattle/compiler/driver/src/passes/lowering.rt`: 바꾼 함수마다 목록에 더한다.
+- `rattle/compiler/driver/src/passes.rt`: 그 함수를 다른 모듈에서 쓰게 한다.
+- `rattle/compiler/driver/src/passes/demands.rt`: MIR 로 바꾼 바로 뒤에 부른다. 함수 본문의 매크로가 펼친 코드에 `unsafe` 가 있는지도 적는다. 본문을 펼치는 경로가 둘 (검사하기 전과 검사에 실패한 뒤) 이라서, 둘이 만나는 곳에서 적는다.
+- `rattle/compiler/driver/src/checked.rt`: 검사한 항목의 결과에 목록과 `unsafe` 여부를 담는다.
+- `rattle/compiler/driver/src/macros.rt`: 펼친 코드나 모듈에 `unsafe` 라는 단어가 있는지 본다.
+- `rattle/compiler/driver/src/inspect.rt`: `Expansion` 에 더한 필드를 채운다.
+- `rattle/compiler/driver/src/bodies.rt`: crate 전체의 목록을 모으고, 모듈과 매크로가 펼친 코드에서 `unsafe` 를 찾는다.
+- `rattle/compiler/driver/src/lib.rt`: 모은 타입을 공개한다.
+- `rattle/compiler/resolve/src/macros.rt`: 펼친 코드가 기본 할당기인지 적는다. 컴파일러가 `main` 이 있는 crate 마다 `std` 의 `default_allocator!` 를 더하는데, 그 안의 `unsafe` 는 crate 의 것이 아니다. 세면 모든 프로그램이 `unsafe` 가 있는 crate 가 된다.
+- `rattle/compiler/cli/src/arguments.rt`: 옵션 `--references-output` 을 받는다. `bodies` 에서만 쓰고, 다른 입력이나 출력과 같은 파일은 거부한다.
+- `rattle/compiler/cli/src/header.rt`: 파일의 종류 `references` 를 더하고, 첫 줄을 만드는 함수를 공개한다.
+- `rattle/compiler/cli/src/references.rt`: 새 파일. 목록을 파일로 쓴다. 다른 `.bodies` 의 것으로 잘못 읽지 않도록 그 체크섬을 함께 적는다.
+- `rattle/compiler/cli/src/lib.rt`: 새 모듈을 더한다.
+- `rattle/compiler/cli/rattle/src/bodies.rt`: 옵션이 있으면 `.bodies` 와 함께 쓴다.
+
+`unsafe` 는 단어로 센다. `unsafe` 가 필요한 블록, 함수, `impl`, 속성, 외부 함수 선언에는 모두 이 단어가 있다. `cfg` 로 빠진 코드는 세지 않고, 매크로가 펼친 코드는 센다. 그래서 `thread_local!` 이나 `#[global_allocator]` 를 쓰는 crate 는 `unsafe` 가 있는 crate 다.
+
+패치한 일곱 crate (`expansion`, `resolve`, `lower`, `driver`, `cli`, `prover`, `rattle`) 자신의 공식 증명은 다시 돌리지 않았다. 패치가 더한 함수가 공식 `specs/Allows.antt` 에 없으므로 그대로는 통과하지 않을 수 있다. 우리는 이 증명을 쓰지 않는다.
