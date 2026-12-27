@@ -36,6 +36,17 @@ const MODULES = ['ll', 'main.ll'] as const;
 /** The levels at which something here is compiled. */
 const OWN_LEVELS: readonly Level[] = ['O1', 'O2', 'O3'];
 
+/** The ways in which a program can be wrong: there is none, since the compiler failed, or it didn't end as it should, or it printed something
+ * else. One that turns into another is news: a compiler that failed may give a wrong program now. */
+const WAYS_TO_BE_WRONG = ['no program', 'ended', 'printed'] as const;
+type How = (typeof WAYS_TO_BE_WRONG)[number];
+
+/** What a program did that is wrong. */
+export interface Wrong {
+  readonly how: How;
+  readonly what: string;
+}
+
 /** Why it is no harm that Apple's clang gets a program wrong. */
 export type Reach =
   /** Why the IR of the translator can't become this */
@@ -58,6 +69,8 @@ export interface Known {
   readonly options: readonly string[];
   /** The levels at which each compiler gives something else */
   readonly wrong: Readonly<Record<Compiler, readonly Level[]>>;
+  /** How it is wrong there. The list only has it if it isn't `printed` */
+  readonly how: Readonly<Record<Compiler, How>>;
   readonly reach: Reach | undefined;
 }
 
@@ -96,7 +109,7 @@ export function readIndex(file: string): { readonly programs: readonly Known[]; 
   const sources = new Set<unknown>();
   for (const issue of issues) {
     if (!isObject(issue) || typeof issue['source'] !== 'string') throw new Error(`${file} has an issue without a source`);
-    const { source, program, expected, options = [], leftOut, wrong = {}, answer } = issue;
+    const { source, program, expected, options = [], leftOut, wrong = {}, how = {}, answer } = issue;
     const check: (isRight: boolean, rule: string) => asserts isRight = (isRight, rule) => {
       if (!isRight) throw new Error(`${file}: ${source} ${rule}`);
     };
@@ -116,12 +129,17 @@ export function readIndex(file: string): { readonly programs: readonly Known[]; 
       check(own?.every((level) => levels.includes(level)) === true, `has levels for ${compiler} that are none`);
       return own;
     };
+    const howOf = (compiler: Compiler): How => {
+      const own = isObject(how) ? WAYS_TO_BE_WRONG.find((one) => one === (how[compiler] ?? 'printed')) : undefined;
+      check(own !== undefined && (own === 'printed' || wrongOf(compiler).length > 0), `doesn't say how it is wrong with ${compiler}`);
+      return own;
+    };
     const all = { apple: wrongOf('apple'), llvm: wrongOf('llvm') };
     const reach = readReach(issue['reach']);
     // Nothing here is compiled at -O0.
     const isWrongHere = all.apple.some((level) => OWN_LEVELS.includes(level));
     check(isWrongHere === (reach !== undefined), isWrongHere ? 'is wrong with the clang that programs are compiled with, and doesn\'t say whether they can have this' : 'has a "reach", but is right with that clang');
-    programs.push({ source, program, expected, levels, options: options.map(String), wrong: all, reach });
+    programs.push({ source, program, expected, levels, options: options.map(String), wrong: all, how: { apple: howOf('apple'), llvm: howOf('llvm') }, reach });
   }
   return { programs, leftOut: issues.length - programs.length };
 }
@@ -161,7 +179,7 @@ interface Way {
 
 /** Compiles all programs that have this level, makes one executable of them, and runs each. Gives what happened to those that don't print
  * what is right. macOS looks at each new executable for half a second, so one for each program would take most of the time. */
-async function runAll(all: readonly Known[], { compiler, level }: Way, work: string): Promise<Map<Known, string>> {
+async function runAll(all: readonly Known[], { compiler, level }: Way, work: string): Promise<Map<Known, Wrong>> {
   const { clang, ld, sdk } = appleTools();
   const { llvm, minimumMacos } = readPins().tools;
   const command = compiler === 'apple' ? clang : join(homedir(), `.cache/vega/llvm-${llvm}/bin/clang`);
@@ -170,13 +188,13 @@ async function runAll(all: readonly Known[], { compiler, level }: Way, work: str
   const compile = (args: readonly string[]): Promise<unknown> =>
     start(command, ['-isysroot', sdk, `-mmacosx-version-min=${minimumMacos}`, `-${level}`, '-ffp-contract=off', '-Wno-override-module', '-fno-crash-diagnostics', ...args], { cwd: folder, timeout: MOST_COMPILING, killSignal: 'SIGKILL', env: { PATH: '/usr/bin:/bin', TMPDIR: folder } });
 
-  const wrong = new Map<Known, string>();
+  const wrong = new Map<Known, Wrong>();
   const own = all.filter(({ levels }) => levels.includes(level));
   await inParallel([...own.entries()], JOBS, async ([number, known]) => {
     const files = MODULES.map((ending) => join(folder, `${known.program}.${ending}`));
     const texts = withOwnNames(MODULES.map((ending) => readFileSync(join(FOLDER, `${known.program}.${ending}`), 'utf8')), String(number));
     for (const [index, file] of files.entries()) writeFileSync(file, texts[index] ?? '');
-    await compile([...known.options, '-c', ...files]).catch((error: unknown) => wrong.set(known, `no program: ${endingOf(error)}`));
+    await compile([...known.options, '-c', ...files]).catch((error: unknown) => wrong.set(known, { how: 'no program', what: `there is no program: ${endingOf(error)}` }));
   });
 
   const built = [...own.entries()].filter(([, known]) => !wrong.has(known));
@@ -189,21 +207,22 @@ async function runAll(all: readonly Known[], { compiler, level }: Way, work: str
     const [first, ...rest] = within(LIMITS);
     try {
       const { stdout } = await start(first, [...rest, join(folder, 'programs'), String(number)], { timeout: MOST_MILLISECONDS, killSignal: 'SIGKILL' });
-      if (stdout !== known.expected) wrong.set(known, `it printed ${JSON.stringify(stdout.slice(0, SHOWN))}`);
+      if (stdout !== known.expected) wrong.set(known, { how: 'printed', what: `it printed ${JSON.stringify(stdout.slice(0, SHOWN))}` });
     } catch (error) {
-      wrong.set(known, `it ended with ${endingOf(error)}`);
+      wrong.set(known, { how: 'ended', what: `it ended with ${endingOf(error)}` });
     }
   });
   return wrong;
 }
 
-/** Says what is wrong if a compiler gives something else than the list has. */
-export function compareWrong(known: Known, compiler: Compiler, found: ReadonlyMap<Level, string>): string[] {
+/** Says what is wrong if a compiler gives something else than the list has, or is wrong in another way. */
+export function compareWrong(known: Known, compiler: Compiler, found: ReadonlyMap<Level, Wrong>): string[] {
   return known.levels.flatMap((level) => {
     const [is, was] = [found.get(level), known.wrong[compiler].includes(level)];
-    if ((is !== undefined) === was) return [];
     const place = `${known.source} with ${compiler} at -${level}`;
-    return [is === undefined ? `${place} is right now, and index.json says that it is wrong` : `${place} is wrong, and index.json doesn't say so: ${is}`];
+    if (is !== undefined && was) return is.how === known.how[compiler] ? [] : [`${place} is wrong in another way than index.json says, "${known.how[compiler]}": ${is.what}`];
+    if (is === undefined && !was) return [];
+    return [is === undefined ? `${place} is right now, and index.json says that it is wrong` : `${place} is wrong, and index.json doesn't say so: ${is.what}`];
   });
 }
 
@@ -226,7 +245,7 @@ async function main(): Promise<void> {
   const wrong = { apple: 0, llvm: 0 };
   let runs = 0;
   try {
-    const found = new Map(chosen.map((known) => [known, { apple: new Map<Level, string>(), llvm: new Map<Level, string>() }]));
+    const found = new Map(chosen.map((known) => [known, { apple: new Map<Level, Wrong>(), llvm: new Map<Level, Wrong>() }]));
     for (const level of LEVELS.filter((one) => chosen.some(({ levels }) => levels.includes(one)))) {
       await Promise.all(COMPILERS.map(async (compiler) => {
         for (const [known, what] of await runAll(chosen, { compiler, level }, work)) found.get(known)?.[compiler].set(level, what);
@@ -237,7 +256,7 @@ async function main(): Promise<void> {
         const own = all[compiler];
         runs += known.levels.length;
         wrong[compiler] += own.size;
-        if (own.size > 0) console.log(`${known.source.padEnd(28)} ${compiler.padEnd(5)} wrong at ${[...own.keys()].join(', ')}: ${[...own.values()][0]}`);
+        if (own.size > 0) console.log(`${known.source.padEnd(28)} ${compiler.padEnd(5)} wrong at ${[...own.keys()].join(', ')}: ${[...own.values()][0]?.what}`);
         bad.push(...compareWrong(known, compiler, own));
       }
     }

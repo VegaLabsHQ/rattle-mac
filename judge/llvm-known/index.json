@@ -342,6 +342,10 @@
           "O3"
         ]
       },
+      "how": {
+        "apple": "ended",
+        "llvm": "ended"
+      },
       "reach": {
         "unreachable": "The translator never writes ghccc"
       }
@@ -829,6 +833,9 @@
           "O3"
         ]
       },
+      "how": {
+        "apple": "no program"
+      },
       "reach": {
         "unreachable": "The translator never writes preserve_most, and neither does the runtime"
       }
@@ -1151,6 +1158,9 @@
           "O2",
           "O3"
         ]
+      },
+      "how": {
+        "apple": "no program"
       },
       "reach": {
         "defect": 21

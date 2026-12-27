@@ -22,7 +22,7 @@ function read(...issues: readonly object[]): ReturnType<typeof readIndex> {
 test('a list has programs and issues that are left out for a reason', () => {
   const { programs, leftOut } = read(PROGRAM, { source: 'llvm/llvm-project#2', leftOut: 'It needs SVE.' });
   assert.equal(leftOut, 1);
-  assert.deepEqual(programs, [{ source: 'llvm/llvm-project#1', program: '1', expected: '7\n', levels: ['O1', 'O2', 'O3'], options: [], wrong: { apple: [], llvm: [] }, reach: undefined }]);
+  assert.deepEqual(programs, [{ source: 'llvm/llvm-project#1', program: '1', expected: '7\n', levels: ['O1', 'O2', 'O3'], options: [], wrong: { apple: [], llvm: [] }, how: { apple: 'printed', llvm: 'printed' }, reach: undefined }]);
 });
 
 test('an issue without a program, an answer or a known level is refused', () => {
@@ -59,10 +59,23 @@ test('a reason must name an open defect or a test that is there', () => {
 });
 
 test('a result that the list has otherwise is a problem, also a right one', () => {
-  const known: Known = { source: 'x', program: '1', expected: '7\n', levels: ['O1', 'O2'], options: [], wrong: { apple: ['O2'], llvm: [] }, reach: { defect: 3 } };
-  assert.deepEqual(compareWrong(known, 'apple', new Map([['O2', 'it printed "8"']])), []);
+  const known: Known = { source: 'x', program: '1', expected: '7\n', levels: ['O1', 'O2'], options: [], wrong: { apple: ['O2'], llvm: [] }, how: { apple: 'printed', llvm: 'printed' }, reach: { defect: 3 } };
+  const printed = { how: 'printed', what: 'it printed "8"' } as const;
+  assert.deepEqual(compareWrong(known, 'apple', new Map([['O2', printed]])), []);
   assert.deepEqual(compareWrong(known, 'apple', new Map()), ['x with apple at -O2 is right now, and index.json says that it is wrong']);
-  assert.deepEqual(compareWrong(known, 'llvm', new Map([['O1', 'it printed "8"']])), ['x with llvm at -O1 is wrong, and index.json doesn\'t say so: it printed "8"']);
+  assert.deepEqual(compareWrong(known, 'llvm', new Map([['O1', printed]])), ['x with llvm at -O1 is wrong, and index.json doesn\'t say so: it printed "8"']);
+});
+
+test('a compiler that failed and now gives a wrong program is news, and so is the reverse', () => {
+  const issue = { ...PROGRAM, wrong: { apple: ['O2'] }, reach: { defect: 3 } };
+  const [printed, failed] = [{ how: 'printed', what: 'it printed "8"' }, { how: 'no program', what: 'there is no program: SIGSEGV' }] as const;
+  const problems = (how: object, found: typeof printed | typeof failed): string[] => read({ ...issue, ...how }).programs.flatMap((known) => compareWrong(known, 'apple', new Map([['O2', found]])));
+  assert.deepEqual(problems({}, printed), []);
+  assert.deepEqual(problems({ how: { apple: 'no program' } }, failed), []);
+  assert.deepEqual(problems({ how: { apple: 'no program' } }, printed), ['llvm/llvm-project#1 with apple at -O2 is wrong in another way than index.json says, "no program": it printed "8"']);
+  assert.deepEqual(problems({}, failed), ['llvm/llvm-project#1 with apple at -O2 is wrong in another way than index.json says, "printed": there is no program: SIGSEGV']);
+  assert.throws(() => read({ ...issue, how: { apple: 'lost' } }), /doesn't say how it is wrong with apple/);
+  assert.throws(() => read({ ...issue, how: { llvm: 'ended' } }), /doesn't say how it is wrong with llvm/);
 });
 
 test('only what a program defines gets another name', () => {
