@@ -1,0 +1,259 @@
+{
+  "format": 1,
+  "date": "2026-12-27",
+  "computer": {
+    "processor": "Apple M5 Pro",
+    "cores": 15,
+    "gigabytes": 24,
+    "macos": "26.5.1"
+  },
+  "otherBusyCores": 0.23,
+  "load": 2,
+  "versions": {
+    "rustc": "rustc 1.99.0 (b940084d7 2026-09-28)",
+    "apple": "Apple clang version 21.0.0 (clang-2100.1.1.101)",
+    "llvm": "clang version 23.1.1 (https://github.com/llvm/llvm-project 6dfe1677ab8dffbc6ec13d53a1e0215d75147689)"
+  },
+  "rounds": 10,
+  "geometricMeans": {
+    "apple-O3": 0.904,
+    "apple-O1": 1.364,
+    "llvm-O3": 0.912
+  },
+  "kernels": {
+    "transforms": {
+      "rustc": {
+        "nanoseconds": 118125,
+        "spread": 0.0258
+      },
+      "apple-O3": {
+        "nanoseconds": 118375,
+        "spread": 0.0127
+      },
+      "apple-O1": {
+        "nanoseconds": 115292,
+        "spread": 0.0166
+      },
+      "llvm-O3": {
+        "nanoseconds": 117583,
+        "spread": 0.0025
+      }
+    },
+    "sprites": {
+      "rustc": {
+        "nanoseconds": 230500,
+        "spread": 0.0181
+      },
+      "apple-O3": {
+        "nanoseconds": 230417,
+        "spread": 0.0219
+      },
+      "apple-O1": {
+        "nanoseconds": 551167,
+        "spread": 0.0033
+      },
+      "llvm-O3": {
+        "nanoseconds": 231750,
+        "spread": 0.0005
+      }
+    },
+    "particles": {
+      "rustc": {
+        "nanoseconds": 287875,
+        "spread": 0.0001
+      },
+      "apple-O3": {
+        "nanoseconds": 288083,
+        "spread": 0.0004
+      },
+      "apple-O1": {
+        "nanoseconds": 287917,
+        "spread": 0.0013
+      },
+      "llvm-O3": {
+        "nanoseconds": 287958,
+        "spread": 0.0013
+      }
+    },
+    "particle_lanes": {
+      "rustc": {
+        "nanoseconds": 287542,
+        "spread": 0.0012
+      },
+      "apple-O3": {
+        "nanoseconds": 288084,
+        "spread": 0.0013
+      },
+      "apple-O1": {
+        "nanoseconds": 418375,
+        "spread": 0.0009
+      },
+      "llvm-O3": {
+        "nanoseconds": 288625,
+        "spread": 0.0006
+      }
+    },
+    "sort": {
+      "rustc": {
+        "nanoseconds": 8164208,
+        "spread": 0.0009
+      },
+      "apple-O3": {
+        "nanoseconds": 9379625,
+        "spread": 0.0064
+      },
+      "apple-O1": {
+        "nanoseconds": 9411000,
+        "spread": 0.0054
+      },
+      "llvm-O3": {
+        "nanoseconds": 9344625,
+        "spread": 0.0046
+      }
+    },
+    "words": {
+      "rustc": {
+        "nanoseconds": 79661000,
+        "spread": 0.0001
+      },
+      "apple-O3": {
+        "nanoseconds": 89588167,
+        "spread": 0.0022
+      },
+      "apple-O1": {
+        "nanoseconds": 144648042,
+        "spread": 0.0187
+      },
+      "llvm-O3": {
+        "nanoseconds": 85339666,
+        "spread": 0.0001
+      }
+    },
+    "lines": {
+      "rustc": {
+        "nanoseconds": 16518333,
+        "spread": 0.0025
+      },
+      "apple-O3": {
+        "nanoseconds": 7357042,
+        "spread": 0.0068
+      },
+      "apple-O1": {
+        "nanoseconds": 31494000,
+        "spread": 0.01
+      },
+      "llvm-O3": {
+        "nanoseconds": 7387500,
+        "spread": 0.0036
+      }
+    },
+    "fnv": {
+      "rustc": {
+        "nanoseconds": 58718583,
+        "spread": 0.001
+      },
+      "apple-O3": {
+        "nanoseconds": 58685250,
+        "spread": 0.0005
+      },
+      "apple-O1": {
+        "nanoseconds": 58730125,
+        "spread": 0.0008
+      },
+      "llvm-O3": {
+        "nanoseconds": 58721208,
+        "spread": 0.0008
+      }
+    },
+    "hash_map": {
+      "rustc": {
+        "nanoseconds": 19067000,
+        "spread": 0.0012
+      },
+      "apple-O3": {
+        "nanoseconds": 17518667,
+        "spread": 0.0053
+      },
+      "apple-O1": {
+        "nanoseconds": 31584458,
+        "spread": 0.0024
+      },
+      "llvm-O3": {
+        "nanoseconds": 20685834,
+        "spread": 0.0017
+      }
+    },
+    "btree_map": {
+      "rustc": {
+        "nanoseconds": 298776125,
+        "spread": 0.0032
+      },
+      "apple-O3": {
+        "nanoseconds": 137682417,
+        "spread": 0.0022
+      },
+      "apple-O1": {
+        "nanoseconds": 153500125,
+        "spread": 0.0023
+      },
+      "llvm-O3": {
+        "nanoseconds": 137411333,
+        "spread": 0.0008
+      }
+    },
+    "mat4": {
+      "rustc": {
+        "nanoseconds": 102334,
+        "spread": 0.0012
+      },
+      "apple-O3": {
+        "nanoseconds": 102291,
+        "spread": 0.0025
+      },
+      "apple-O1": {
+        "nanoseconds": 209375,
+        "spread": 0.0002
+      },
+      "llvm-O3": {
+        "nanoseconds": 102500,
+        "spread": 0.0004
+      }
+    },
+    "interpreter": {
+      "rustc": {
+        "nanoseconds": 7664417,
+        "spread": 0.0066
+      },
+      "apple-O3": {
+        "nanoseconds": 8414458,
+        "spread": 0.002
+      },
+      "apple-O1": {
+        "nanoseconds": 8312500,
+        "spread": 0.0109
+      },
+      "llvm-O3": {
+        "nanoseconds": 8314000,
+        "spread": 0.0148
+      }
+    },
+    "dyn": {
+      "rustc": {
+        "nanoseconds": 1089333,
+        "spread": 0.0001
+      },
+      "apple-O3": {
+        "nanoseconds": 1088334,
+        "spread": 0.0061
+      },
+      "apple-O1": {
+        "nanoseconds": 2403125,
+        "spread": 0.0211
+      },
+      "llvm-O3": {
+        "nanoseconds": 1106875,
+        "spread": 0.0038
+      }
+    }
+  }
+}

@@ -43,6 +43,9 @@ const RUSTC_FLAGS = ['--edition', '2024', '-C', 'opt-level=3', '-C', 'overflow-c
 const MOST_BUSY = 2;
 /** How long to look at the cores before a run, in milliseconds. */
 const LOOK = 300;
+/** How long to keep a core busy after that, in milliseconds. A core that has rested runs at a low clock for a while, and the first
+ * kernels, which are short, would be over before it is up. */
+const WARM_UP = 100;
 /** How long a measurement may wait for such moments in all. */
 const MOST_WAITING = 2 * 60 * 60 * 1000;
 
@@ -179,6 +182,12 @@ function watchCores(): () => number {
   };
 }
 
+/** Computes for this many milliseconds. */
+function stayBusy(length: number): void {
+  const end = performance.now() + length;
+  while (performance.now() < end);
+}
+
 /** Runs builds while the computer does little else. */
 class QuietRunner {
   readonly #deadline = performance.now() + MOST_WAITING;
@@ -196,6 +205,7 @@ class QuietRunner {
       const before = watchCores();
       await sleep(LOOK);
       if (before() > MOST_BUSY) continue;
+      stayBusy(WARM_UP);
       const during = watchCores();
       const run = runBuild(build);
       // One core is that of the run.
