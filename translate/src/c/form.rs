@@ -36,11 +36,13 @@ fn several(count: u64, ty: &str) -> String {
 }
 
 impl Form {
-    /// The type of an argument that is passed this way.
+    /// The type of an argument that is passed this way, for the function that takes it and for each call. The two have to agree, or
+    /// a call through a pointer means nothing to LLVM. Clang passes a `bool` as an `i1`, and this as its whole byte, which goes to the
+    /// same place: LLVM believes that whoever gives an `i1` has cleared the other bits of the byte, even if no attribute says so.
     pub(crate) fn argument_type(self) -> Option<String> {
         Some(match self {
             Form::Nothing => return None,
-            Form::Scalar(Ty::Bool) => "i1".into(),
+            Form::Scalar(Ty::Bool) => "i8".into(),
             Form::Scalar(ty) => ll(ty),
             Form::Floats(format, count) => several(count, &ll(Ty::Float(format))),
             Form::Pointers(1) | Form::Memory => "ptr".into(),
@@ -51,19 +53,11 @@ impl Form {
         })
     }
 
-    /// The type of a parameter of a function that C calls. LLVM believes that whoever gives an `i1` has cleared the other bits
-    /// of its byte, even if no attribute says so.
-    pub(crate) fn parameter_type(self) -> Option<String> {
-        match self {
-            Form::Scalar(Ty::Bool) => Some("i8".into()),
-            _ => self.argument_type(),
-        }
-    }
-
     /// The type of a result of this size. A small struct is a number of its own size.
     pub(crate) fn result_type(self, size: u64) -> String {
         match self {
             Form::Nothing | Form::Memory => "void".into(),
+            Form::Scalar(Ty::Bool) => "i1".into(),
             Form::Words(1) => format!("i{}", size * 8),
             _ => self
                 .argument_type()

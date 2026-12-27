@@ -1,0 +1,12 @@
+{
+  "seed": "8",
+  "program": null,
+  "rootCause": "An entry function takes a bool as i8, but a call of C gave it as i1, so a call of an entry through a pointer had another signature than the function, and LLVM calls that undefined, so it could have replaced the call with a trap",
+  "class": "c-signature",
+  "component": "translate/src/body/foreign.rs",
+  "foundBy": "ub",
+  "fix": null,
+  "test": "translate/tests/crossing.rs::types_are_those_of_clang",
+  "severity": 1,
+  "state": "closed"
+}

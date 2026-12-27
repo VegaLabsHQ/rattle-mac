@@ -103,6 +103,20 @@ fn ir_of_clang(name: &str, code: &str) -> String {
     fs::read_to_string(&output).unwrap()
 }
 
+/// How clang calls a function, but with a `bool` that is passed as its whole byte, which is in the same place. That is how it is
+/// passed here: LLVM would believe that the byte of an `i1` has no other bits.
+fn with_bytes(mut call: Call) -> Call {
+    for ty in &mut call.arguments {
+        if let Some(attributes) = ty
+            .strip_prefix("i1")
+            .filter(|it| !it.starts_with(char::is_numeric))
+        {
+            *ty = format!("i8{attributes}");
+        }
+    }
+    call
+}
+
 #[test]
 fn types_are_those_of_clang() {
     let mut own = Crate::new("app");
@@ -133,7 +147,7 @@ fn types_are_those_of_clang() {
             };
             only.clone()
         };
-        assert_eq!(of(&ours, "takes"), of(&clang, "takes"), "{c}");
+        assert_eq!(of(&ours, "takes"), with_bytes(of(&clang, "takes")), "{c}");
         let (own, wanted) = (of(&ours, "gives"), of(&clang, "gives"));
         assert_eq!(own.arguments, wanted.arguments, "{c} as a result");
         // Clang gives a struct of floats as itself, and one of pointers as words. Those are in the same registers.
@@ -180,14 +194,7 @@ fn entries_have_the_types_of_clang() {
             })
             .collect()
         };
-        // It has a `bool` as its whole byte, which is in the same place. LLVM would believe that the byte has no other bits.
-        let mut wanted_types = types(&wanted);
-        for ty in &mut wanted_types {
-            if ty == "i1" {
-                *ty = "i8".into();
-            }
-        }
-        assert_eq!(types(&own), wanted_types, "{c}");
+        assert_eq!(types(&own), types(&with_bytes(wanted.clone())), "{c}");
         let widens = |call: &Call| {
             call.result
                 .split(' ')

@@ -241,8 +241,8 @@ impl<'u, 'a> Fun<'u, 'a> {
         };
         for argument in others {
             let (how, to) = match (argument.ty.as_str(), argument.attributes.as_str()) {
-                ("i1" | "i8" | "i16", " signext") => ("sext", "i32"),
-                ("i1" | "i8" | "i16", _) => ("zext", "i32"),
+                ("i8" | "i16", " signext") => ("sext", "i32"),
+                ("i8" | "i16", _) => ("zext", "i32"),
                 ("float", _) => ("fpext", "double"),
                 _ => continue,
             };
@@ -290,7 +290,7 @@ impl<'u, 'a> Fun<'u, 'a> {
                 };
                 self.parameters
                     .extend(SLICE.into_iter().enumerate().map(named));
-            } else if let Some(ty) = self.unit.form(c)?.parameter_type() {
+            } else if let Some(ty) = self.unit.form(c)?.argument_type() {
                 self.parameters.push((ty, format!("%a{index}")));
             }
         }
