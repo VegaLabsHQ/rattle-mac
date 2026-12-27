@@ -56,6 +56,14 @@ export function findReason(output: string, errors: string): string {
   return error ?? lines.findLast((line) => line.trim() !== '') ?? 'it said nothing';
 }
 
+/** Calls `end` once a program has had its time, and gives what keeps it from that. */
+export type Alarm = (seconds: number, end: () => void) => () => void;
+
+export const byClock: Alarm = (seconds, end) => {
+  const timer = setTimeout(end, seconds * 1000);
+  return () => clearTimeout(timer);
+};
+
 /** The most of a reason that is kept. */
 const MOST_SAID = 400;
 
@@ -69,10 +77,10 @@ export class Place {
   /** Why no fault can be judged, if something fails without one */
   readonly #problem: string;
   readonly #most: readonly string[];
-  readonly #least: number;
+  readonly #alarm: Alarm;
 
-  /** Other limits than `MOST` and `LEAST_SECONDS` are for tests. */
-  constructor(folder: string, most: readonly string[] = MOST, least: number = LEAST_SECONDS) {
+  /** Other limits than `MOST` and `byClock` are for tests. */
+  constructor(folder: string, most: readonly string[] = MOST, alarm: Alarm = byClock) {
     this.#folder = folder;
     this.#tree = join(folder, 'tree');
     this.#home = join(folder, 'home');
@@ -80,7 +88,7 @@ export class Place {
     this.#outputs = join(folder, 'output');
     this.#problem = join(folder, 'problem');
     this.#most = most;
-    this.#least = least;
+    this.#alarm = alarm;
   }
 
   /** What keeps all faults from being judged, or nothing. */
@@ -123,7 +131,7 @@ export class Place {
       this.plant(fault);
     }
     const seconds = this.#cleanSeconds(rung) ?? 0;
-    const limit = Math.max(this.#least, seconds * TIMES_AS_LONG);
+    const limit = Math.max(LEAST_SECONDS, seconds * TIMES_AS_LONG);
     const climbed = await this.#climb(rung, limit);
     if (climbed.end === 'pass' || (climbed.end === 'wrong' && rung.isCertain)) return climbed;
     // What has only waited for others would take too long without the fault too.
@@ -251,13 +259,13 @@ export class Place {
       const guard = spawn(join(this.#folder, 'guard'), words, { cwd: this.#tree, env, stdio: ['ignore', ...files], detached: true });
       const ended = once(guard, 'exit');
       // The guard ends all that it has started. It does this too if this process ends.
-      const limit = setTimeout(() => {
+      const cancel = this.#alarm(seconds, () => {
         isOverLimit = true;
         guard.kill('SIGTERM');
         setTimeout(() => guard.kill('SIGKILL'), MOST_ENDING).unref();
-      }, seconds * 1000);
+      });
       const [status]: (number | null)[] = await ended;
-      clearTimeout(limit);
+      cancel();
       const took = Math.round((performance.now() - start) / 100) / 10;
       const climbed = (end: Climb['end'], what: string): Climb => ({ rung: rung.name, seconds: took, end, what: what.slice(0, MOST_SAID) });
       if (isOverLimit) return climbed('limit', `it took longer than ${Math.round(seconds)} s`);

@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { writeAll } from '../../chain/test/lib/files.ts';
 import { fileOf, ladder, type Rung, rungsFor } from '../faults/ladder.ts';
-import { findReason, Place } from '../faults/place.ts';
+import { type Alarm, byClock, findReason, Place } from '../faults/place.ts';
 import { type Edit, type Fault, findPlaces, KINDS, mask, OF_EACH, placesOf, readFaults, sourceFiles, withEdit } from '../faults/plant.ts';
 import { changedSince, describeResults, finder, type Judged, readResults, resultOf } from '../faults/run.ts';
 import { REPOSITORY } from '../lib/steps.ts';
@@ -92,7 +92,7 @@ test('what a test or a program says of its failure is found in its output', () =
 });
 
 /** A run with a small repository, whose rungs are programs of the shell. */
-function fakePlace(name: string, least?: number): { readonly place: Place; readonly folder: string; readonly fault: Edit } {
+function fakePlace(name: string, alarm?: Alarm): { readonly place: Place; readonly folder: string; readonly fault: Edit } {
   const [folder, repository] = [join(work, name), join(work, name, 'tree')];
   writeAll(repository, {
     'translate/a.rs': 'one\ntwo\n',
@@ -102,7 +102,7 @@ function fakePlace(name: string, least?: number): { readonly place: Place; reado
     'judge/faults/run.ts': `import { mkdirSync, writeFileSync } from 'node:fs'; mkdirSync('build'); writeFileSync('build/tool', 'clean');`,
   });
   for (const words of [['init', '--quiet'], ['add', '--all'], ['commit', '--quiet', '--message', 'One']]) git(repository, ...words);
-  return { place: new Place(folder, ['100', '40', '1024', '1024'], least), folder, fault: { file: 'translate/a.rs', line: 2, before: 'two', after: 'too' } };
+  return { place: new Place(folder, ['100', '40', '1024', '1024'], alarm), folder, fault: { file: 'translate/a.rs', line: 2, before: 'two', after: 'too' } };
 }
 
 function rung(name: string, script: string, isCertain = true): Rung {
@@ -154,15 +154,35 @@ test('nothing that runs with a fault writes elsewhere, or takes more than its sh
 });
 
 test('a rung that never ends has found a fault, but one that is slow without it too has not', async () => {
-  const { place, folder, fault } = fakePlace('slow', 1);
+  // The time of a rung is up when it says so here, however busy the computer is.
+  const given: number[] = [];
+  const { place, folder, fault } = fakePlace('slow', (seconds, end) => {
+    given.push(seconds);
+    const timer = setInterval(() => existsSync(join(folder, 'tmp-rung/late')) && end(), 10);
+    return () => clearInterval(timer);
+  });
+  await place.prepare();
+  place.plant(fault);
+  given.length = 0;
+  const late = 'touch "$TMPDIR/late"; sleep 60';
+  const stuck = await place.climb(rung('stuck', `grep -q two translate/a.rs || { ${late}; }`), fault);
+  assert.deepEqual([stuck?.end, stuck?.what], ['limit', 'it took longer than 180 s']);
+  // As if others had begun to use the computer after the run without a fault.
+  const counter = join(folder, 'counter');
+  assert.equal(await place.climb(rung('slow', `if test -e '${counter}'; then ${late}; fi; touch '${counter}'`), fault), undefined);
+  // Without the fault it has as long afterwards as it had with it.
+  assert.deepEqual(given, [7200, 180, 180, 7200, 180, 180]);
+  assert.notEqual(spawnSync('/usr/bin/pgrep', ['-f', folder]).status, 0);
+});
+
+test('the clock ends a rung that takes too long', async () => {
+  // Only what runs after the first time without a fault has a second, in place of 180.
+  const { place, fault } = fakePlace('clock', (seconds, end) => byClock(seconds === 180 ? 1 : seconds, end));
   await place.prepare();
   place.plant(fault);
   const stuck = await place.climb(rung('stuck', 'grep -q two translate/a.rs || sleep 60'), fault);
-  assert.deepEqual([stuck?.end, stuck?.what], ['limit', 'it took longer than 1 s']);
-  // As if others had begun to use the computer after the run without a fault.
-  const counter = join(folder, 'counter');
-  assert.equal(await place.climb(rung('slow', `if test -e '${counter}'; then sleep 4; fi; touch '${counter}'`), fault), undefined);
-  assert.notEqual(spawnSync('/usr/bin/pgrep', ['-f', folder]).status, 0);
+  // On a busy computer it takes longer than a second without the fault too, and then this says nothing of it.
+  assert.ok(stuck === undefined || stuck.end === 'limit', stuck?.end);
 });
 
 test('a rung leaves the temporary files of whoever runs it', async () => {
