@@ -11,8 +11,8 @@
   },
   "release": {
     "compile": ["-O3", "-flto=thin"],
-    "link": ["-O3", "-flto=thin", "-Wl,-dead_strip", "-Wl,-mllvm,-import-instr-limit=256"],
-    "why": "Functions are inlined across modules, which are small here so that few of them change in an edit. So more calls leave a module than in C or Rust, for which LLVM's limit of 100 instructions was chosen: a function that is larger isn't looked at for inlining elsewhere. 256 is the size up to which the official compiler inlines what asks for it, as `INSISTENT_SIZE` of `translate` has it. The kernel `hash_map` then takes 0.85 times as many instructions. To link a program of 200,000 lines takes 1.5 times as much of the processor's time, and it is 2% larger."
+    "link": ["-O3", "-flto=thin", "-Wl,-dead_strip", "-Wl,-mllvm,-import-instr-limit=256", "-Wl,-mllvm,-capture-tracking-max-uses-to-explore=1000"],
+    "why": "Functions are inlined across modules, which are small here so that few of them change in an edit. So more calls leave a module than in C or Rust, for which LLVM's limit of 100 instructions was chosen: a function that is larger isn't looked at for inlining elsewhere. 256 is the size up to which the official compiler inlines what asks for it, as `INSISTENT_SIZE` of `translate` has it. The kernel `hash_map` then takes 0.85 times as many instructions. To link a program of 200,000 lines takes 1.5 times as much of the processor's time, and it is 2% larger. LLVM looks at 100 uses of a pointer at most, and then gives up on what it was told of a reference. The other limit lets it look at 1000. The kernels and the program of 200,000 lines have the same machine code with either, and take as long to link, so this is only for functions that use a reference more often."
   },
   "address": {
     "compile": ["-fsanitize=address", "-fno-omit-frame-pointer", "-fno-optimize-sibling-calls"],
