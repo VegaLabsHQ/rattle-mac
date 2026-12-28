@@ -12,6 +12,7 @@ import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSyn
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
+import { hashOf, keptFile } from '../../chain/lib/kept.ts';
 import { inParallel } from '../../chain/lib/measure.ts';
 import { run } from '../../chain/lib/run.ts';
 import { appleTools } from '../../pins/apple.ts';
@@ -88,18 +89,24 @@ export function compileOwn(folder: string): string[] {
   return [join(import.meta.dirname, 'runtime.ll'), out];
 }
 
-/** Interprets a program whose modules are given, with what it calls. */
+/** Interprets a program whose modules are given, with what it calls. One that has passed isn't interpreted again. */
 export function interpret(name: string, modules: readonly string[], own: readonly string[], work: string, expected: Buffer): Interpreted {
   const [main, all] = [join(work, `${name}.main.ll`), join(work, `${name}.bc`)];
   const texts = modules.map((module) => readFileSync(module, 'utf8'));
   writeFileSync(main, enterProgram(name, texts));
   for (const [index, module] of modules.entries()) writeFileSync(module, withStandins(texts[index] ?? ''));
+  const pass = join(work, `${name}.pass`);
+  writeFileSync(pass, expected);
+  const kept = keptFile(['interpreted', hashOf(llvm('llvm-link')), hashOf(llvm('llubi')), ...LIMITS], [...modules, main, ...own, pass]);
+  if (kept?.take(pass)) return { kind: 'pass', what: '' };
   const linked = spawnSync(llvm('llvm-link'), [...modules, main, ...own, '-o', all], { encoding: 'utf8' });
   if (linked.status !== 0) return { kind: 'other', what: `its modules could not be linked: ${linked.stderr.split('\n')[0]}` };
   const { status, stdout, stderr, error } = spawnSync(llvm('llubi'), [...LIMITS, all], { timeout: MOST_INTERPRETING, maxBuffer: 64 << 20 });
   rmSync(all);
   if (error !== undefined) return { kind: 'other', what: `it could not be interpreted: ${error.message}` };
-  return readInterpreted({ status, stdout, stderr: stderr.toString() }, expected);
+  const interpreted = readInterpreted({ status, stdout, stderr: stderr.toString() }, expected);
+  if (interpreted.kind === 'pass') kept?.keep(pass);
+  return interpreted;
 }
 
 /** Gives the modules of each program. The translator names them `NAME.NUMBER.ll`. One that it hasn't refused has at least one. */

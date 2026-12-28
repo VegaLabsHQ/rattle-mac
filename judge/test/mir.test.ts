@@ -1,10 +1,11 @@
 /* Tests of the parts of the judge of programs in MIR that need no compiler. */
 import assert from 'node:assert/strict';
 import { hash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { IS_KEEPING, KEPT } from '../../chain/lib/kept.ts';
 import { type Background, recordOf } from '../lib/background.ts';
 import { type Defect, readLedger } from '../lib/ledger.ts';
 import { REPOSITORY } from '../lib/steps.ts';
@@ -12,7 +13,7 @@ import { agrees, answerOf, countAnswers, readAnswers } from '../mir/lib/answers.
 import { checkAnswers } from '../mir/lib/batch.ts';
 import { describeLong, readLong } from '../mir/lib/long.ts';
 import { FAULTS, withFault } from '../mir/lib/planted.ts';
-import { differenceOf, problemOf, readRuns } from '../mir/lib/programs.ts';
+import { differenceOf, problemOf, readRuns, runExecutable } from '../mir/lib/programs.ts';
 import { countSeeds, describeRange, knownSeeds, parseSeeds, splitRanges } from '../mir/lib/seeds.ts';
 import { whatIsOld } from '../mir/lib/tools.ts';
 
@@ -78,6 +79,35 @@ test('a program is wrong if one of its two runs is, or if one is not there', () 
   assert.equal(problemOf([run('00')], expected), 'there is no run with a5 in its stack');
   assert.equal(problemOf([run('a5')], expected), 'there is no run with 00 in its stack');
   assert.equal(problemOf([], expected), 'there is no run with 00 in its stack');
+});
+
+test('programs are not run again if the executable and the input are the same and all was right', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'vega-batch-'));
+  /** Runs an executable that writes how the program `a` has ended, and says whether it ran. */
+  const runs = async (ended: string, input: string, { isRight = true, more = '' } = {}): Promise<boolean> => {
+    const folder = mkdtempSync(join(parent, 'run-'));
+    writeFileSync(join(folder, 'a.input'), input);
+    const executable = join(folder, 'batch');
+    writeFileSync(executable, `#!/bin/sh\n${more}\ntouch "$3/ran"; printf 'a 00 ${ended} 3\\none' > "$1"\n`, { mode: 0o755 });
+    const { runs: all, keep } = await runExecutable(executable, { folder, names: ['a', 'b'] }, 60, folder);
+    assert.deepEqual(all.map(({ name, ended: end, output }) => [name, end, output.toString()]), [['a', ended, 'one']]);
+    if (isRight) keep();
+    return existsSync(join(folder, 'ran'));
+  };
+  [process.env[KEPT], process.env[IS_KEEPING]] = [join(parent, 'kept'), 'yes'];
+  try {
+    for (const [ended, input, isRight] of [['0', 'one', true], ['0', 'wrong', false], ['time', 'one', true]] as const) assert.ok(await runs(ended, input, { isRight }));
+    delete process.env[IS_KEEPING];
+    assert.ok(!(await runs('0', 'one')));
+    assert.ok(await runs('0', 'two'));
+    assert.ok(await runs('0', 'wrong'));
+    assert.ok(await runs('time', 'one'));
+    assert.ok(await runs('0', 'one', { more: ': other' }));
+  } finally {
+    delete process.env[KEPT];
+    delete process.env[IS_KEEPING];
+    rmSync(parent, { recursive: true });
+  }
 });
 
 test('an answer has the start of the hash of the output, and the status', () => {

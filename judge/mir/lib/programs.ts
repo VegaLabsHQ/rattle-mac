@@ -1,10 +1,11 @@
 /* Compiles programs that are files of MIR, many into one executable, runs them and compares what each does with what it should. */
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { compileFlags, compileSomeModules, linkProgram } from '../../../chain/lib/clang.ts';
 import { describeCost, type Limits, runMeasured, within } from '../../../chain/lib/measure.ts';
+import { keptFile } from '../../../chain/lib/kept.ts';
 import { appleTools } from '../../../pins/apple.ts';
 import { readPins } from '../../../pins/pins.ts';
 import type { Tools } from './tools.ts';
@@ -172,19 +173,34 @@ export async function buildBatch({ names, objects, level, jobs, work }: Linking)
   return executable;
 }
 
+/** Runs programs that are in one executable, or reads what the same one has done before with the same input. These only compute, so they
+ * would do that again. `keep` is for whoever finds that all of it is right. */
+export async function runExecutable(executable: string, { folder, names }: Programs, seconds: number, work: string): Promise<{ readonly runs: readonly Run[]; readonly keep: () => void }> {
+  const results = join(work, 'results');
+  const inputs = names.map((name) => join(folder, `${name}.input`)).filter((file) => existsSync(file));
+  const kept = keptFile(['results of a batch', String(seconds), ...inputs.map((file) => basename(file))], [executable, ...inputs]);
+  const isKnown = kept?.take(results) ?? false;
+  if (!isKnown) await runMeasured(executable, [results, String(seconds), folder]);
+  const runs = readRuns(readFileSync(results));
+  // One that had too much of something, which is a word here, may have waited for a busy computer.
+  const isWhole = runs.every(({ ended }) => /^\d+$/.test(ended));
+  return { runs, keep: () => { if (!isKnown && isWhole) kept?.keep(results); } };
+}
+
 /** Puts programs that are compiled already into one executable, runs them and compares each with what is expected. The executable
  * goes to the folder `work`. */
 export async function runTogether({ tools, jobs, seconds = SECONDS, examine }: RunRequest, { folder, names }: Programs, way: Way, objects: readonly string[], work: string): Promise<Problem[]> {
   const level = way === 'O3' ? 'O3' : 'O1';
   const executable = await buildBatch({ names, objects: [...objects, ...tools.runtime], level, jobs, work });
-  const results = join(work, 'results');
-  await runMeasured(executable, [results, String(seconds), folder]);
-  const all = Map.groupBy(readRuns(readFileSync(results)), ({ name }) => name);
-  return names.flatMap((name) => {
+  const { runs: own, keep } = await runExecutable(executable, { folder, names }, seconds, work);
+  const all = Map.groupBy(own, ({ name }) => name);
+  const problems = names.flatMap((name) => {
     const runs = all.get(name) ?? [];
     const whats = examine === undefined ? [problemOf(runs, readFileSync(join(folder, `${name}.expected`))) ?? []].flat() : examine(name, runs, way);
     return whats.map((what): Problem => ({ name, way, kind: 'wrong', what }));
   });
+  if (problems.length === 0) keep();
+  return problems;
 }
 
 /** Gives the first lines of an error. A compiler that crashes writes many. */

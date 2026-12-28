@@ -1,10 +1,11 @@
 /* Tests of `judge/ub`: what stands in for an instruction does the same, and what a program must not do is reported. */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { after, test } from 'node:test';
+import { IS_KEEPING, KEPT } from '../../chain/lib/kept.ts';
 import { run } from '../../chain/lib/run.ts';
 import { appleTools } from '../../pins/apple.ts';
 import { compileOwn, interpret, type Interpreted, modulesOf, readInterpreted } from '../ub/run.ts';
@@ -205,6 +206,37 @@ test('a program without an end, one that cannot be read, and one with another ou
   const [stdout, stderr] = [Buffer.from('a'), ''];
   assert.deepEqual(readInterpreted({ status: 3, stdout, stderr }, Buffer.from('a3\n')), pass);
   assert.equal(readInterpreted({ status: null, stdout, stderr }, Buffer.from('a3\n')).kind, 'other');
+});
+
+test('a program that has passed is not interpreted again, unless something of it is another', () => {
+  /** Interprets a program that prints a number, and gives what came out, and whether it was interpreted. */
+  const interpreted = (value: string, expected: string, own = OWN): string => {
+    const work = mkdtempSync(join(FOLDER, 'kept-'));
+    const module = join(work, 'same.000.ll');
+    writeFileSync(module, `${START}\ndefine i8 @"same.rattle_main"() {\n${printed([], value)}\n  ret i8 0\n}\n`);
+    const { kind } = interpret('same', [module], own, work, Buffer.from(expected));
+    return `${kind} ${readFileSync(join(work, 'same.pass'), 'utf8') === MARK ? 'taken' : 'interpreted'}`;
+  };
+  const MARK = 'this was kept';
+  const other = join(FOLDER, 'other.ll');
+  writeFileSync(other, 'declare void @nothing()\n');
+  const kept = join(FOLDER, 'kept');
+  [process.env[KEPT], process.env[IS_KEEPING]] = [kept, 'yes'];
+  try {
+    assert.equal(interpreted('5', '5\n0\n'), 'pass interpreted');
+    assert.equal(interpreted('6', '5\n0\n'), 'other interpreted');
+    delete process.env[IS_KEEPING];
+    const files = readdirSync(kept, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile());
+    assert.equal(files.length, 1);
+    for (const { parentPath, name } of files) writeFileSync(join(parentPath, name), MARK);
+    assert.equal(interpreted('5', '5\n0\n'), 'pass taken');
+    assert.equal(interpreted('6', '5\n0\n'), 'other interpreted');
+    assert.equal(interpreted('5', '6\n0\n'), 'other interpreted');
+    assert.equal(interpreted('5', '5\n0\n', [...OWN, other]), 'pass interpreted');
+  } finally {
+    delete process.env[KEPT];
+    delete process.env[IS_KEEPING];
+  }
 });
 
 test('a program that the translator wrote nothing for is not lost', () => {

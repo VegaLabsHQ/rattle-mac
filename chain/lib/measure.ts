@@ -25,6 +25,8 @@ export interface MeasureOptions {
   readonly limits?: Limits;
   /** Whether its warnings are dropped */
   readonly isQuiet?: boolean;
+  /** Is given its warnings, or an empty text if it had none */
+  readonly onSaid?: (own: string) => void;
 }
 
 /** The first line of the report that `/usr/bin/time -l` writes after all that the program wrote to its standard error, which may
@@ -45,7 +47,7 @@ export function within({ seconds, bytes }: Limits): readonly [string, ...string[
 }
 
 /** Runs a program to its end and gives what it took. Passes on its warnings. Throws with its own error output if it fails. */
-export async function runMeasured(command: string, args: readonly string[], { limits, isQuiet = false, ...options }: MeasureOptions = {}): Promise<Cost> {
+export async function runMeasured(command: string, args: readonly string[], { limits, isQuiet = false, onSaid, ...options }: MeasureOptions = {}): Promise<Cost> {
   const start = limits === undefined ? [] : within(limits);
   const child = spawn('/usr/bin/time', ['-l', ...start, command, ...args], { ...options, stdio: ['ignore', 'ignore', 'pipe'] });
   const said = text(child.stderr);
@@ -56,6 +58,7 @@ export async function runMeasured(command: string, args: readonly string[], { li
   const spent = limits === undefined ? '' : ` after ${describeCost(cost)} (it may take ${describeCost(limits)})`;
   if (status !== 0) throw new Error(`${command} ${args.join(' ')}\nfailed${spent}: ${own.trim()}`);
   if (!isQuiet) process.stderr.write(own);
+  onSaid?.(own);
   return cost;
 }
 

@@ -7,6 +7,7 @@ import { closeSync, copyFileSync, existsSync, mkdirSync, openSync, readdirSync, 
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { cloneFolder } from '../../chain/lib/folder.ts';
+import { IS_KEEPING, KEPT } from '../../chain/lib/kept.ts';
 import { run } from '../../chain/lib/run.ts';
 import { isObject, readObject } from '../lib/json.ts';
 import { lastLines, readOutcome } from '../lib/result.ts';
@@ -35,7 +36,15 @@ const LINKS = ['.cargo', '.rustup', '.gitconfig', '.vega/toolchains'];
 const STORE = '.cache/vega/rattle-store';
 /** What is in the store that no translator has made: the library that the compiler itself uses for proofs. */
 const ANTT = 'antt';
+/** The folder in the store of the runs that use it now. */
+const RUNNING = 'running';
+/** What names a module by its text. If one of them is wrong, a name may be that of another text, so nothing is there that has a name. */
+const NAMING: ReadonlySet<string> = new Set(['translate/src/modules.rs', 'translate/src/sha256.rs']);
 const CRASH_REPORTS = 'Library/Logs/DiagnosticReports';
+
+/** What a rung does with what was made without a fault. One `without` makes all itself, and so does one that `keeps` what it makes. Only one
+ * with a fault `takes` it, since nothing else may tell how long the work takes. */
+type Reuse = 'without' | 'keeps' | 'takes';
 
 /** How a rung has ended. */
 export interface Climb {
@@ -71,8 +80,13 @@ export class Place {
   readonly #folder: string;
   readonly #tree: string;
   readonly #home: string;
-  /** What is without a fault: the folder `build` and what is known of each rung */
+  /** What is without a fault: the folder `build`, what is compiled, and what is known of each rung. No fault can write there */
   readonly #clean: string;
+  /** The store of the home folder, and what was stored there without a fault */
+  readonly #store: string;
+  readonly #cleanStore: string;
+  /** What `chain/lib/kept.ts` keeps */
+  readonly #kept: string;
   readonly #outputs: string;
   /** Why no fault can be judged, if something fails without one */
   readonly #problem: string;
@@ -85,6 +99,9 @@ export class Place {
     this.#tree = join(folder, 'tree');
     this.#home = join(folder, 'home');
     this.#clean = join(folder, 'clean');
+    this.#store = join(this.#home, STORE);
+    this.#cleanStore = join(this.#clean, 'store');
+    this.#kept = join(this.#clean, 'kept');
     this.#outputs = join(folder, 'output');
     this.#problem = join(folder, 'problem');
     this.#most = most;
@@ -111,12 +128,12 @@ export class Place {
     const cache = join(homedir(), '.cache/vega');
     for (const entry of readdirSync(cache).filter((name) => READ_ONLY.test(name))) symlinkSync(join(cache, entry), join(this.#home, '.cache/vega', entry));
     const antt = join(homedir(), STORE, ANTT);
-    if (existsSync(antt)) cloneFolder(antt, join(this.#home, STORE, ANTT));
-    mkdirSync(this.#clean, { recursive: true });
+    if (existsSync(antt)) cloneFolder(antt, join(this.#store, ANTT));
+    for (const folder of [this.#kept, this.#cleanStore]) mkdirSync(folder, { recursive: true });
     compileProgram(join(this.#tree, 'judge/suite/guard.c'), join(this.#folder, 'guard'));
     const build: Rung = { name: 'build', command: [process.execPath, 'judge/faults/run.ts', '--build'], inputs: [], readsCrashReports: false, isCertain: true };
     this.#restoreSources();
-    const { end, what } = await this.#climb(build, MOST_CLEAN);
+    const { end, what } = await this.#climb(build, MOST_CLEAN, 'keeps');
     if (end !== 'pass') this.#stop([`the compiler could not be built: ${what}`]);
     this.#keepBuild();
   }
@@ -132,7 +149,7 @@ export class Place {
     }
     const seconds = this.#cleanSeconds(rung) ?? 0;
     const limit = Math.max(LEAST_SECONDS, seconds * TIMES_AS_LONG);
-    const climbed = await this.#climb(rung, limit);
+    const climbed = await this.#climb(rung, limit, 'takes');
     if (climbed.end === 'pass' || (climbed.end === 'wrong' && rung.isCertain)) return climbed;
     // What has only waited for others would take too long without the fault too.
     const isRight = await this.#passesNow(rung, fault, climbed.end === 'limit' ? limit : MOST_CLEAN);
@@ -143,8 +160,7 @@ export class Place {
   plant(fault: Edit): void {
     this.#restoreSources();
     this.#restoreBuild();
-    const store = join(this.#home, STORE);
-    for (const entry of readdirSync(store).filter((name) => name !== ANTT)) rmSync(join(store, entry), { recursive: true, force: true });
+    if (!NAMING.has(fault.file)) for (const kind of readdirSync(this.#cleanStore)) cloneFolder(join(this.#cleanStore, kind), join(this.#store, kind));
     const file = join(this.#tree, fault.file);
     writeFileSync(file, withEdit(readFileSync(file, 'utf8'), fault));
   }
@@ -154,14 +170,25 @@ export class Place {
     run('git', ['-C', this.#tree, 'checkout', '--quiet', '--', 'translate', 'runtime']);
   }
 
+  /** Puts back what was built without a fault, and empties the store. */
   #restoreBuild(): void {
     const build = join(this.#tree, 'build');
     rmSync(build, { recursive: true, force: true });
     cloneFolder(join(this.#clean, 'build'), build);
+    for (const entry of readdirSync(this.#store).filter((name) => name !== ANTT)) rmSync(join(this.#store, entry), { recursive: true, force: true });
   }
 
-  /** Keeps the folder `build` as it is now. */
+  /** Keeps the folder `build` as it is now, and what is new in the store. */
   #keepBuild(): void {
+    const kinds = readdirSync(this.#store, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== ANTT && entry.name !== RUNNING);
+    for (const { name: kind } of kinds) {
+      const [from, to] = [join(this.#store, kind), join(this.#cleanStore, kind)];
+      mkdirSync(to, { recursive: true });
+      const there = new Set(readdirSync(to));
+      const added = readdirSync(from).filter((entry) => !there.has(entry));
+      // If this is cut off, `vrc` sees that an entry isn't whole, and makes it anew.
+      if (added.length > 0) run('cp', ['-c', '-R', ...added, to], { cwd: from });
+    }
     const [kept, partial, old] = ['build', 'build.partial', 'build.old'].map((name) => join(this.#clean, name));
     if (kept === undefined || partial === undefined || old === undefined) throw new Error('unreachable');
     for (const left of [partial, old]) rmSync(left, { recursive: true, force: true });
@@ -183,7 +210,7 @@ export class Place {
   async #climbClean(rung: Rung): Promise<string | undefined> {
     this.#restoreSources();
     this.#restoreBuild();
-    const climbed = await this.#climb(rung, MOST_CLEAN);
+    const climbed = await this.#climb(rung, MOST_CLEAN, 'keeps');
     if (climbed.end !== 'pass') return `${rung.name} doesn't pass without a fault: ${climbed.what}`;
     this.#keepBuild();
     writeFileSync(fileOf(this.#clean, rung, 'json'), `${JSON.stringify(climbed)}\n`);
@@ -225,14 +252,14 @@ export class Place {
     copyFileSync(output, kept);
     this.#restoreSources();
     this.#restoreBuild();
-    const { end, what } = await this.#climb(rung, seconds);
+    const { end, what } = await this.#climb(rung, seconds, 'without');
     if (end !== 'pass') console.log(`${rung.name} doesn't pass without the fault now either: ${what}`);
     this.plant(fault);
     return end === 'pass';
   }
 
   /** Runs a rung on what is there now. */
-  async #climb(rung: Rung, seconds: number): Promise<Climb> {
+  async #climb(rung: Rung, seconds: number, reuse: Reuse): Promise<Climb> {
     // Whoever runs this has files in the other folder for temporary ones.
     const temporary = join(this.#folder, 'tmp-rung');
     rmSync(temporary, { recursive: true, force: true });
@@ -243,6 +270,8 @@ export class Place {
       '(allow default)',
       '(deny file-write*)',
       `(allow file-write* (subpath "/dev") (subpath "${this.#folder}") (subpath "${join(homedir(), CRASH_REPORTS)}"))`,
+      `(deny file-write* (subpath "${this.#clean}"))`,
+      ...(reuse === 'keeps' ? [`(allow file-write* (subpath "${this.#kept}"))`] : []),
       // The app of `platform/ios` asks macOS for the folder for temporary files, which doesn't look at `TMPDIR`.
       '(allow file-write* (regex #"^/private/var/folders/[^/]+/[^/]+/T/vega-check-[0-9]+$"))',
       // `diff` copies what is no plain file, such as `/dev/null`, to `/tmp` first, and doesn't look at `TMPDIR` either.
@@ -251,7 +280,7 @@ export class Place {
       '(allow process-exec (literal "/bin/ps") (with no-sandbox))',
     ].join('');
     const words = [...(rung.readsCrashReports ? ['--crash-reports'] : []), ...this.#most, '/usr/bin/sandbox-exec', '-p', profile, ...rung.command];
-    const env = { PATH: process.env['PATH'], USER: process.env['USER'], HOME: this.#home, TMPDIR: temporary, RUSTUP_HOME: join(homedir(), '.rustup'), CARGO_NET_OFFLINE: 'true' };
+    const env = { PATH: process.env['PATH'], USER: process.env['USER'], HOME: this.#home, TMPDIR: temporary, RUSTUP_HOME: join(homedir(), '.rustup'), CARGO_NET_OFFLINE: 'true', ...(reuse !== 'without' && { [KEPT]: this.#kept }), ...(reuse === 'keeps' && { [IS_KEEPING]: 'yes' }) };
     const files = [openSync(output, 'w'), openSync(errors, 'w')] as const;
     const start = performance.now();
     let isOverLimit = false;

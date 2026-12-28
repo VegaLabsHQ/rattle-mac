@@ -2,13 +2,14 @@
  * `node chain/reproduce.ts`. */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { setImmediate as nextTurn } from 'node:timers/promises';
 import { after, test } from 'node:test';
 import { crateSources, officialCrates } from '../crates.ts';
 import { officialFolder } from '../fetch.ts';
+import { IS_KEEPING, KEPT } from '../lib/kept.ts';
 import { packFolder } from '../pack.ts';
 import { compareSteps, type Comparison, type Folders, type OfficialStep, officialSteps, resultOf, runStep } from '../reproduce.ts';
 import { writeAll } from './lib/files.ts';
@@ -158,11 +159,45 @@ test('steps that run at once may take 6 GiB together, however many are allowed',
 test('a step runs in the folder of the build, within its limits', async () => {
   const cwd = mkdtempSync(join(work, 'step-'));
   const own = step('stage2/a', [], 200 * 2 ** 20);
-  await runStep('/bin/sh', cwd, { ...own, args: ['-c', 'ulimit -t > seconds'] });
+  await runStep('/bin/sh', cwd, { ...own, args: ['-c', 'ulimit -t > seconds'] }, 'sources');
   assert.equal(readFileSync(join(cwd, 'seconds'), 'utf8'), '900\n');
   // This ends by itself too, so that it does no harm if the limit doesn't hold.
   const fill = 'const all = []; for (let i = 0; i < 400; i++) all.push(Buffer.alloc(2 ** 20, 1));';
-  await assert.rejects(runStep(process.execPath, cwd, { ...own, args: ['--eval', fill] }), /it may take 900\.0 s, 0\.21 GB/);
+  await assert.rejects(runStep(process.execPath, cwd, { ...own, args: ['--eval', fill] }, 'sources'), /it may take 900\.0 s, 0\.21 GB/);
+});
+
+test('a step is not made again if the compiler, the sources and all that it reads are the same', async () => {
+  const cwd = mkdtempSync(join(work, 'kept-'));
+  writeAll(cwd, { 'build/stage2/a': 'one', one: 'cp "$2" "$4"; echo x >> count; echo "$2" > "$6"\n', other: 'cp "$2" "$4"; echo x >> count; echo "$2" > "$6" # other\n' });
+  const script = (name: string): string => {
+    const file = join(cwd, `${name}-compiler-${Math.random()}`);
+    writeFileSync(file, `#!/bin/sh\n${readFileSync(join(cwd, name), 'utf8')}`, { mode: 0o755 });
+    return file;
+  };
+  // Each file has a new name each time, since its hash is only read once.
+  const make = async (compiler: string, text: string, sources: string, profile = 'profile', more: readonly string[] = []): Promise<string> => {
+    const [own, read, output, references] = [mkdtempSync(join(cwd, 'own-')), 'stage2/a', 'build/stage2/b', 'build/stage2/b.references'];
+    writeAll(own, { 'build/stage2/a': text, 'compiler/cli/rattle/profile.txt': profile });
+    const args = ['-', `build/${read}`, '--output', output, '--references-output', references, '--profile', 'compiler/cli/rattle/profile.txt', ...more];
+    await runStep(compiler, own, { ...step('stage2/b', [read], 200 * 2 ** 20), args }, sources);
+    const made = readFileSync(join(own, output), 'utf8');
+    assert.equal(readFileSync(join(own, references), 'utf8'), `build/${read}\n`);
+    return `${made} ${existsSync(join(own, 'count')) ? 'made' : 'kept'}`;
+  };
+  [process.env[KEPT], process.env[IS_KEEPING]] = [join(cwd, 'all'), 'yes'];
+  try {
+    assert.equal(await make(script('one'), 'one', 'sources'), 'one made');
+    delete process.env[IS_KEEPING];
+    assert.equal(await make(script('one'), 'one', 'sources'), 'one kept');
+    assert.equal(await make(script('one'), 'one', 'sources', 'another'), 'one made');
+    assert.equal(await make(script('one'), 'one', 'sources', 'profile', ['-O3']), 'one made');
+    assert.equal(await make(script('one'), 'two', 'sources'), 'two made');
+    assert.equal(await make(script('one'), 'one', 'others'), 'one made');
+    assert.equal(await make(script('other'), 'one', 'sources'), 'one made');
+  } finally {
+    delete process.env[KEPT];
+    delete process.env[IS_KEEPING];
+  }
 });
 
 test('the result is only a pass if each file is right and there is no other', () => {

@@ -126,6 +126,42 @@ test('a fault is there only while its rungs run, and only they see what it has m
   assert.deepEqual(readdirSync(join(folder, 'home/.cache/vega/rattle-store')).filter((name) => name !== 'antt'), []);
 });
 
+test('a fault starts with what was made without one, and changes nothing of that', async () => {
+  const { place, folder, fault } = fakePlace('made');
+  await place.prepare();
+  const [stored, made] = [join(folder, 'home/.cache/vega/rattle-store/objects/one'), join(folder, 'clean/kept/two')];
+  // Each time it adds a line to an entry of the store, and tries to do so with what is kept.
+  const both = (name: string): Rung => rung(name, `mkdir -p "$HOME/.cache/vega/rattle-store/objects/one" && cd "$HOME/.cache/vega/rattle-store/objects/one" && echo ${name} >> file; echo ${name} >> "$RATTLE_KEPT/two" 2> /dev/null; test "$RATTLE_IS_KEEPING" = yes || ! touch "$RATTLE_KEPT/three" 2> /dev/null`);
+  await place.checkRungs([both('a'), both('b')]);
+  place.plant(fault);
+  const read = (): string[] => [join(stored, 'file'), made].map((file) => readFileSync(file, 'utf8'));
+  // The second rung found an empty store, as it would have to make all itself, and the first one's entry stays.
+  assert.deepEqual(read(), ['a\n', 'a\nb\n']);
+  assert.equal((await place.climb(both('a'), fault))?.end, 'pass');
+  assert.deepEqual(read(), ['a\na\n', 'a\nb\n']);
+  place.plant(fault);
+  assert.deepEqual(read(), ['a\n', 'a\nb\n']);
+  // If the names of what is stored may be wrong, nothing is there.
+  writeAll(join(folder, 'tree'), { 'translate/src/sha256.rs': 'four\n' });
+  git(join(folder, 'tree'), 'add', '--all');
+  git(join(folder, 'tree'), 'commit', '--quiet', '--message', 'Two');
+  place.plant({ file: 'translate/src/sha256.rs', line: 1, before: 'four', after: '4' });
+  assert.ok(!existsSync(stored));
+});
+
+test('a fault is not found by the time that it takes to make all again', async () => {
+  const { place, folder, fault } = fakePlace('again', (_seconds, end) => {
+    const timer = setInterval(() => existsSync(join(folder, 'tmp-rung/late')) && end(), 10);
+    return () => clearInterval(timer);
+  });
+  await place.prepare();
+  place.plant(fault);
+  // The fault changes what is made, but nothing is wrong with that. Since the first time, others have begun to use the computer.
+  const [busy, both] = [join(folder, 'busy'), 'touch "$TMPDIR/late"; sleep 60'];
+  const slow = rung('slow', `grep -q two translate/a.rs && test -e "$RATTLE_KEPT/made" && test "$RATTLE_IS_KEEPING" != yes && exit 0; if test -e '${busy}'; then ${both}; fi; touch '${busy}' "$RATTLE_KEPT/made"`);
+  assert.equal(await place.climb(slow, fault), undefined);
+});
+
 test('nothing that runs with a fault writes elsewhere, or takes more than its share', async () => {
   const { place, folder, fault } = fakePlace('closed');
   const outside = join(work, 'outside');

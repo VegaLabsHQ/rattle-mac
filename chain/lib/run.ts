@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 
 /** What a program is started with, besides its arguments. */
 export interface RunOptions {
+  readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly input?: string;
 }

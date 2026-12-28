@@ -116,13 +116,13 @@ function withReferences(step: OfficialStep): OfficialStep {
 }
 
 /** Has a compiler run steps in a folder of `layOut`. Throws with what it says if it can't. */
-async function compileWith(rattle: string, cwd: string, steps: readonly OfficialStep[], jobs: number): Promise<Cost> {
+async function compileWith(rattle: string, cwd: string, steps: readonly OfficialStep[], jobs: number, sources: string): Promise<Cost> {
   const errors: string[] = [];
   const cost = await measureTogether(1, async () => {
     const costs: Cost[] = [];
     await runSteps(steps, jobs, async (step) => {
       try {
-        costs.push(await runStep(rattle, cwd, step));
+        costs.push(await runStep(rattle, cwd, step, sources));
         return true;
       } catch (error) {
         errors.push(String(error));
@@ -163,7 +163,7 @@ async function buildPatched(jobs: number, isCompared: boolean): Promise<void> {
   const own = stepsFor(steps, crates, false);
   for (const { name, hasReferences } of BUILDS) {
     const cwd = layOut(join(WORK, name), sources);
-    const cost = await compileWith(parts.rattle, cwd, hasReferences ? own.map(withReferences) : own, jobs);
+    const cost = await compileWith(parts.rattle, cwd, hasReferences ? own.map(withReferences) : own, jobs, hash);
     console.log(`the ${name} build: ${describeCost(cost)} in the largest process`);
     parts = await buildNative(join(cwd, 'build/stage5'), join(WORK, name, 'native'), hasReferences);
     [before, after] = [after, describeBuild(parts)];
@@ -175,7 +175,7 @@ async function buildPatched(jobs: number, isCompared: boolean): Promise<void> {
   if (isCompared) {
     const reached = new Set([...changed, ...above]);
     const others = crates.filter(({ name }) => !reached.has(name));
-    const { reason } = await compareWith(parts.rattle, layOut(join(WORK, 'compared'), sources), stepsFor(steps, others, true), { jobs, hash });
+    const { reason } = await compareWith(parts.rattle, layOut(join(WORK, 'compared'), sources), stepsFor(steps, others, true), { jobs, hash, sources: hash });
     if (reason !== undefined) throw new Error(`the patches have changed crates that they can't reach: ${reason}`);
     console.log(`${others.length} crates that no patch reaches have the files of the pack, but for the first line`);
   }

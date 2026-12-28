@@ -5,12 +5,13 @@
  * seeds. With `--large`, that of the program with 200,000 lines (`judge/sample/gen.ts`) is among them. Programs that call C are left out, since `translate` refuses those for the other platforms. Its own tests (`translate/tests/
  * target.rs`) do the same with each operation on each type. This needs the toolchain of this worktree. */
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { parseArgs, promisify } from 'node:util';
 import { compileFlags, inBatches } from '../../chain/lib/clang.ts';
 import { inParallel, type Limits, within } from '../../chain/lib/measure.ts';
+import { KeptObjects } from '../../chain/lib/kept.ts';
 import { run } from '../../chain/lib/run.ts';
 import { ensureTranslator } from '../../chain/lib/translator.ts';
 import { developmentToolchain, LIBRARY_CRATES } from '../../chain/toolchain.ts';
@@ -134,13 +135,19 @@ async function compileAll(): Promise<Counts> {
   let objects = 0;
   await inParallel(batches, JOBS, async ({ way, files, folder }) => {
     mkdirSync(folder, { recursive: true });
+    const objectOf = (file: string): string => join(folder, basename(file).replace(/\.ll$/, '.o'));
+    const kept = new KeptObjects(way.clang, way.flags, objectOf);
+    const left = kept.take(files);
+    objects += files.length - left.length;
+    if (left.length === 0) return;
     const [command, ...limited] = within(LIMITS);
     // Without this, the program would end this one when it fails.
     const failed = (error: unknown): { stdout: string; stderr: string } => ({ stdout: '', stderr: String(error) });
-    const { stdout, stderr } = await promisify(execFile)(command, [...limited, way.clang, ...way.flags, '-c', ...files], { cwd: folder, env: ENVIRONMENT, maxBuffer: Number.POSITIVE_INFINITY }).catch(failed);
-    const made = readdirSync(folder).filter((file) => file.endsWith('.o')).length;
-    objects += made;
-    if (`${stdout}${stderr}` !== '' || made !== files.length) problems.push(`${way.name} made ${made} of ${files.length} objects, and said: ${`${stdout}${stderr}`.slice(0, 2000)}`);
+    const { stdout, stderr } = await promisify(execFile)(command, [...limited, way.clang, ...way.flags, '-c', ...left], { cwd: folder, env: ENVIRONMENT, maxBuffer: Number.POSITIVE_INFINITY }).catch(failed);
+    const made = left.filter((file) => existsSync(objectOf(file)));
+    objects += made.length;
+    if (`${stdout}${stderr}` === '' && made.length === left.length) kept.keep(left);
+    else problems.push(`${way.name} made ${made.length} of ${left.length} objects, and said: ${`${stdout}${stderr}`.slice(0, 2000)}`);
   });
   if (problems.length > 0) throw new Error(problems.join('\n'));
   return { ways: ways.length, objects };

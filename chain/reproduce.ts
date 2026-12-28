@@ -7,13 +7,14 @@
  * stages 2 and 5 in the official `bootstrap/steps.sh`. The last line of the output is the result, which `judge/run.ts` reads. */
 import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, symlinkSync } from 'node:fs';
 import { availableParallelism } from 'node:os';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { readPins } from '../pins/pins.ts';
 import { requireAntt } from './antt.ts';
 import { type CrateSources, crateSources, type OfficialCrate, officialCrates } from './crates.ts';
 import { officialFolder } from './fetch.ts';
 import { asWrittenBy } from './lib/compiler-line.ts';
+import { hashOf, keptFile } from './lib/kept.ts';
 import { type Cost, describeCost, runMeasured } from './lib/measure.ts';
 import { dependenciesFirst } from './lib/order.ts';
 import { sha256 } from './lib/sha256.ts';
@@ -70,10 +71,12 @@ export interface TestOptions {
   readonly jobs: number;
   /** The hash of the source of the compiler, if its files don't have the first lines of the pack */
   readonly hash: string | undefined;
+  /** What names the sources that it compiles. Others have another name */
+  readonly sources: string;
 }
 
 /** What the command line asks for. */
-interface Request extends TestOptions {
+interface Request extends Omit<TestOptions, 'sources'> {
   /** The compiler to test, if it isn't the official one of this worktree */
   readonly compiler: string | undefined;
 }
@@ -162,9 +165,19 @@ export function layOut(work: string, { rattle, generated }: CrateSources = crate
   return folder;
 }
 
-/** Runs a step with a compiler, in the folder that `layOut` made. */
-export function runStep(rattle: string, cwd: string, { args, bytes }: OfficialStep): Promise<Cost> {
-  return runMeasured(rattle, args, { cwd, limits: { seconds: SECONDS, bytes }, isQuiet: true });
+/** The options of a step that are followed by a file that it writes. */
+const WRITING = new Set(['--output', '--references-output']);
+
+/** Runs a step with a compiler, in the folder that `layOut` made of sources that this names. If the same compiler has made the same step
+ * before, and that was kept, this takes no time. */
+export async function runStep(rattle: string, cwd: string, { args, bytes, reads }: OfficialStep, sources: string): Promise<Cost> {
+  const written = args.filter((_, index) => WRITING.has(args[index - 1] ?? '')).map((file) => join(cwd, file));
+  const inputs = [rattle, ...[...built(reads), ...args.filter((it) => it === PROFILE)].map((file) => join(cwd, file))].map(hashOf);
+  const files = written.map((file, index) => ({ file, kept: keptFile(['step', sources, String(index), ...args, ...inputs], []) }));
+  if (files.length > 0 && files.every(({ file, kept }) => kept?.take(file) ?? false)) return { seconds: 0, bytes: 0 };
+  const cost = await runMeasured(rattle, args, { cwd, limits: { seconds: SECONDS, bytes }, isQuiet: true });
+  for (const { file, kept } of files) kept?.keep(file);
+  return cost;
 }
 
 /** Says how a file differs from the one of the pack, or from that as another compiler would write it. Gives nothing if it is the same. */
@@ -245,11 +258,11 @@ export function resultOf(steps: readonly OfficialStep[], { right, problems, skip
 
 /** Has a compiler run steps in a folder of `layOut`, and compares each file with the pack's. Prints how they compare, and gives the
  * result. */
-export async function compareWith(rattle: string, cwd: string, steps: readonly OfficialStep[], { jobs, hash }: TestOptions): Promise<Result> {
+export async function compareWith(rattle: string, cwd: string, steps: readonly OfficialStep[], { jobs, hash, sources }: TestOptions): Promise<Result> {
   const build = join(cwd, 'build');
   const costs: Cost[] = [];
   const start = performance.now();
-  const run = async (it: OfficialStep): Promise<void> => void costs.push(await runStep(rattle, cwd, it));
+  const run = async (it: OfficialStep): Promise<void> => void costs.push(await runStep(rattle, cwd, it, sources));
   const comparison = await compareSteps(steps, jobs, { build, pack: packFolder() }, run, hash);
   // This is without the steps that failed.
   const largest = Math.max(0, ...costs.map((cost) => cost.bytes));
@@ -272,7 +285,7 @@ async function reproduce({ compiler, ...options }: Request): Promise<Result> {
   const rattle = compiler ?? (await buildTested());
   const steps = officialSteps(officialCrates(crateSources()), join(ensurePinnedPack().folder, 'image'));
   const cwd = layOut(WORK);
-  const result = await compareWith(rattle, cwd, steps, options);
+  const result = await compareWith(rattle, cwd, steps, { ...options, sources: [officialFolder(), packFolder()].map((folder) => basename(folder)).join(' ') });
   if (result.result === 'pass') {
     console.log(`the linked compiler has SHA-256 ${sha256(readFileSync(join(cwd, 'build/stage5/rattle')))}`);
     rmSync(WORK, { recursive: true });

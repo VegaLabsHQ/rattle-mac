@@ -5,6 +5,7 @@ import { basename, dirname, join } from 'node:path';
 import { appleTools } from '../../pins/apple.ts';
 import { readPins } from '../../pins/pins.ts';
 import { type Cost, inParallel, type Limits, measureTogether, runMeasured } from './measure.ts';
+import { KeptObjects } from './kept.ts';
 import { run } from './run.ts';
 
 /** How much clang optimizes: `O1` while a program is edited, `O3` for a release, and `O2` for the compiler. */
@@ -103,14 +104,21 @@ function commonArguments(): string[] {
   return ['-isysroot', appleTools().sdk, `-mmacosx-version-min=${readPins().tools.minimumMacos}`];
 }
 
-/** Compiles files into a new folder. Each gives an object with its name. */
-async function compile(batches: readonly (readonly string[])[], options: readonly string[], folder: string, { jobs = JOBS, limits, other }: CompileChoices = {}): Promise<Compiled> {
+/** What a file gives in a folder. */
+function objectIn(folder: string, file: string): string {
+  return join(folder, basename(file).replace(/\.\w+$/, '.o'));
+}
+
+/** Compiles files into a folder that is there. Each gives an object with its name. */
+async function compile(batches: readonly (readonly string[])[], args: readonly string[], folder: string, { jobs = JOBS, limits, other }: CompileChoices, onSilent?: (files: readonly string[]) => void): Promise<Compiled> {
   const clang = other?.clang ?? appleTools().clang;
-  mkdirSync(folder);
   const cost = await measureTogether(jobs, () =>
-    inParallel(batches, jobs, (files) => runMeasured(clang, [...commonArguments(), ...(other?.flags ?? options), '-c', ...files], { cwd: folder, ...(limits && { limits }) })),
+    inParallel(batches, jobs, (files) => {
+      const onSaid = (own: string): void => { if (own === '') onSilent?.(files); };
+      return runMeasured(clang, [...args, '-c', ...files], { cwd: folder, onSaid, ...(limits && { limits }) });
+    }),
   );
-  return { objects: batches.flat().map((file) => join(folder, basename(file).replace(/\.\w+$/, '.o'))), cost };
+  return { objects: batches.flat().map((file) => objectIn(folder, file)), cost };
 }
 
 /** Compiles all modules of a program, which are the `.ll` files of a folder. */
@@ -119,10 +127,15 @@ export async function compileModules(modules: string, level: Level, folder: stri
   return compileSomeModules(files, level, folder);
 }
 
-/** Compiles modules, which are given by their paths. */
-export function compileSomeModules(files: readonly string[], level: Level, folder: string, choices?: CompileChoices): Promise<Compiled> {
-  const sized = files.map((path) => ({ path, bytes: statSync(path).size }));
-  return compile(inBatches(sized, BATCH_BYTES), compileFlags(level), folder, choices);
+/** Compiles modules, which are given by their paths, into a new folder. */
+export async function compileSomeModules(files: readonly string[], level: Level, folder: string, choices: CompileChoices = {}): Promise<Compiled> {
+  mkdirSync(folder);
+  const args = [...commonArguments(), ...(choices.other?.flags ?? compileFlags(level))];
+  const objectOf = (file: string): string => objectIn(folder, file);
+  const kept = new KeptObjects(choices.other?.clang ?? appleTools().clang, args, objectOf);
+  const sized = kept.take(files).map((path) => ({ path, bytes: statSync(path).size }));
+  const { cost } = await compile(inBatches(sized, BATCH_BYTES), args, folder, choices, (some) => kept.keep(some));
+  return { objects: files.map(objectOf), cost };
 }
 
 /** The flags for the C code that every program gets. */
@@ -134,7 +147,8 @@ function runtimeFiles(): string[] {
 
 /** Compiles the C code that every program gets. */
 export async function compileRuntime(folder: string): Promise<Compiled> {
-  return compile([runtimeFiles()], RUNTIME_FLAGS, folder);
+  mkdirSync(folder);
+  return compile([runtimeFiles()], [...commonArguments(), ...RUNTIME_FLAGS], folder, {});
 }
 
 /** The same into a folder that is there, and at once. Gives the objects. */
@@ -148,7 +162,8 @@ export function compileRuntimeNow(folder: string): string[] {
 
 /** Compiles C files that a program is linked with, as a release has them. */
 export async function compileC(files: readonly string[], options: readonly string[], folder: string): Promise<Compiled> {
-  return compile([files], ['-ffp-contract=off', '-O2', ...options], folder);
+  mkdirSync(folder);
+  return compile([files], [...commonArguments(), '-ffp-contract=off', '-O2', ...options], folder, {});
 }
 
 /** Links a program and puts it where it is wanted. */
