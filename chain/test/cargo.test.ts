@@ -2,16 +2,25 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { readPins } from '../../pins/pins.ts';
 import { buildRust } from '../lib/cargo.ts';
 import { runText } from '../lib/run.ts';
 
 const FOLDER = mkdtempSync(join(tmpdir(), 'vega-cargo-'));
 after(() => rmSync(FOLDER, { recursive: true }));
+
+/** Writes a package into a folder. */
+function writePackage(folder: string): void {
+  mkdirSync(join(folder, 'src'), { recursive: true });
+  writeFileSync(join(folder, 'Cargo.toml'), '[package]\nname = "translate"\nversion = "0.0.0"\nedition = "2024"\n');
+  writeFileSync(join(folder, 'Cargo.lock'), 'version = 4\n\n[[package]]\nname = "translate"\nversion = "0.0.0"\n');
+  copyFileSync(join(import.meta.dirname, '../../rust-toolchain.toml'), join(folder, 'rust-toolchain.toml'));
+}
 
 const PACKAGE = { file: 'translate', options: ['--package', 'translate'], repository: FOLDER } as const;
 
@@ -20,10 +29,7 @@ function write(text: string): void {
   writeFileSync(join(FOLDER, 'src/main.rs'), `fn main() { println!("${text}"); }\n`);
 }
 
-mkdirSync(join(FOLDER, 'src'));
-writeFileSync(join(FOLDER, 'Cargo.toml'), '[package]\nname = "translate"\nversion = "0.0.0"\nedition = "2024"\n');
-writeFileSync(join(FOLDER, 'Cargo.lock'), 'version = 4\n\n[[package]]\nname = "translate"\nversion = "0.0.0"\n');
-copyFileSync(join(import.meta.dirname, '../../rust-toolchain.toml'), join(FOLDER, 'rust-toolchain.toml'));
+writePackage(FOLDER);
 write('one');
 
 test('a program is replaced when it has changed, and only then', () => {
@@ -74,4 +80,30 @@ test('one that builds a program waits for another that does', async () => {
   holder.stdin.end();
   assert.equal(early, null);
   assert.deepEqual(await ended, [0, null]);
+});
+
+test('a program has the same bytes in every folder, whatever flags its caller has', () => {
+  const folders = ['here', 'some where/else'].map((name) => join(FOLDER, name));
+  const programs = folders.map((folder, index) => {
+    writePackage(folder);
+    // Cargo gives rustc the whole path of a file that is made while it builds, and that would be in the program.
+    writeFileSync(join(folder, 'build.rs'), 'fn main() { std::fs::write(std::env::var("OUT_DIR").unwrap() + "/made.rs", "fn made() -> &\'static str { file!() }").unwrap(); }\n');
+    writeFileSync(join(folder, 'src/main.rs'), 'include!(concat!(env!("OUT_DIR"), "/made.rs"));\nfn main() { println!("{}", made()); }\n');
+    const names = ['RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'];
+    const before = names.map((name) => process.env[name]);
+    if (index === 1) for (const name of names) process.env[name] = '-Copt-level=1';
+    try {
+      return buildRust({ ...PACKAGE, repository: folder });
+    } finally {
+      for (const [at, name] of names.entries()) {
+        if (before[at] === undefined) delete process.env[name];
+        else process.env[name] = before[at];
+      }
+    }
+  });
+  const [first, second] = programs.map((program) => readFileSync(program));
+  assert.ok(first !== undefined && second !== undefined && first.equals(second));
+  assert.ok(!first.includes(FOLDER));
+  assert.match(runText(programs[0] ?? '', []), /^\.\/target\/release\/build\//);
+  assert.match(runText('otool', ['-l', programs[0] ?? '']), new RegExp(`minos ${readPins().tools.minimumMacos}\n`));
 });

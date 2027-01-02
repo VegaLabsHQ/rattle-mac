@@ -1,6 +1,8 @@
 /* Builds the programs of this repository that are written in Rust. */
 import { mkdirSync } from 'node:fs';
 import { basename, join } from 'node:path';
+import { appleTools } from '../../pins/apple.ts';
+import { readPins } from '../../pins/pins.ts';
 import { run } from './run.ts';
 
 const REPOSITORY = join(import.meta.dirname, '../..');
@@ -20,6 +22,20 @@ export interface RustBuild {
   readonly target?: string;
 }
 
+/** The variables that make a program the same in whichever folder and with whichever Xcode it is built: `vrc` is released as it was judged,
+ * and nobody's folders belong in it. */
+function buildVariables(repository: string): NodeJS.ProcessEnv {
+  const { clang, sdk } = appleTools();
+  return {
+    ...process.env,
+    // Cargo splits `RUSTFLAGS` at spaces, which the path of a folder may have. It doesn't read that one if this one is there.
+    CARGO_ENCODED_RUSTFLAGS: `--remap-path-prefix=${repository}=.`,
+    MACOSX_DEPLOYMENT_TARGET: readPins().tools.minimumMacos,
+    SDKROOT: sdk,
+    CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER: clang,
+  };
+}
+
 /** Runs a command that builds a program, and then puts a copy into its place unless the same is there already. */
 const BUILD = 'new=$1; place=$2; shift 2; "$@" || exit; cmp -s "$new" "$place" || { cp -c "$new" "$place.partial" && mv "$place.partial" "$place"; }';
 
@@ -32,7 +48,7 @@ export function buildRust({ file, options, repository = REPOSITORY, target = joi
   mkdirSync(programs, { recursive: true });
   const cargo = ['cargo', 'build', '--quiet', '--release', '--locked', ...options, '--manifest-path', join(repository, 'Cargo.toml'), '--target-dir', target];
   // The next one must not delete the program while this one copies it. The system frees `lockf` however its process ends.
-  run('/usr/bin/lockf', ['-k', join(programs, 'lock'), '/bin/sh', '-c', BUILD, 'sh', join(target, 'release', file), program, ...cargo]);
+  run('/usr/bin/lockf', ['-k', join(programs, 'lock'), '/bin/sh', '-c', BUILD, 'sh', join(target, 'release', file), program, ...cargo], { env: buildVariables(repository) });
   return program;
 }
 
