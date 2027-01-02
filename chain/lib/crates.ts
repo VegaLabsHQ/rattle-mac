@@ -36,14 +36,19 @@ export function nightlyCargo(args: readonly string[]): void {
 
 /** Reads the crates of `antt/Cargo.lock` that are not part of the source itself. */
 export function lockedCrates(folder: string): LockedCrate[] {
-  const lock = readFileSync(join(folder, 'antt/Cargo.lock'), 'utf8');
+  return cratesIn(join(folder, 'antt/Cargo.lock'));
+}
+
+/** Reads the crates of a lock file that come from crates.io. */
+export function cratesIn(lockFile: string): LockedCrate[] {
+  const lock = readFileSync(lockFile, 'utf8');
   const crates: LockedCrate[] = [];
   for (const block of lock.split('[[package]]').slice(1)) {
     const value = (key: string): string | undefined => new RegExp(`^${key} = "([^"]*)"$`, 'm').exec(block)?.[1];
     const [name, version, source, checksum] = ['name', 'version', 'source', 'checksum'].map(value);
     if (source === undefined) continue;
     if (name === undefined || version === undefined || checksum === undefined || source !== CRATES_IO) {
-      throw new Error(`antt/Cargo.lock has a package that does not come from crates.io with a checksum:${block}`);
+      throw new Error(`${lockFile} has a package that does not come from crates.io with a checksum:${block}`);
     }
     crates.push({ name, version, checksum });
   }
@@ -60,11 +65,11 @@ export function cachedCrate(crate: LockedCrate): string | undefined {
 }
 
 /** Throws unless cargo's cache has every crate with the checksum of the lock file. */
-export function checkCached(crates: readonly LockedCrate[]): void {
+export function checkCached(crates: readonly LockedCrate[], lockFile = 'antt/Cargo.lock'): void {
   for (const crate of crates) {
     const file = cachedCrate(crate);
     if (file === undefined) throw new Error(`the archive of ${crate.name} ${crate.version} is not in cargo's cache`);
-    if (sha256(readFileSync(file)) !== crate.checksum) throw new Error(`${file} does not have the checksum of antt/Cargo.lock. Remove it and run this again`);
+    if (sha256(readFileSync(file)) !== crate.checksum) throw new Error(`${file} does not have the checksum of ${lockFile}. Remove it and run this again`);
   }
 }
 

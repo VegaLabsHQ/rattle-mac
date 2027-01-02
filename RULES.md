@@ -45,7 +45,7 @@
 5. `git push origin HEAD:dev`. 거절되면 3부터 다시 한다. merge 커밋과 강제 push 는 하지 않는다.
 6. 작업 트리와 브랜치를 지운다.
 
-`main` 에는 `node judge/run.ts change` 를 통과한 커밋만 올린다. 밖에서 보내는 변경은 `dev` 로 pull request 를 연다.
+`main` 에는 `node judge/run.ts change` 를 통과한 커밋만 올린다. `node chain/release.ts` 가 그 커밋의 릴리스를 올리고 `main` 을 옮긴다. 릴리스는 지우거나 고치지 않으므로 올리기 전에 `--dry-run` 의 결과를 사람이 확인한다. 밖에서 보내는 변경은 `dev` 로 pull request 를 연다.
 
 ## 고정한 것
 
@@ -61,6 +61,7 @@
 | `build/toolchain/bin/vrc check\|build\|run\|clean` | 프로그램을 검사하고, 빌드하고, 실행한다. 컴파일한 결과는 모든 작업 트리가 함께 쓰는 저장소에 둔다. 옵션과 규칙은 `vrc/README.md` 에 있다 |
 | `node judge/lib/build.ts --manifest <vrc.json> --level O1\|O3 --out <파일>` | 판정 도구가 프로그램을 만드는 명령이다. TypeScript 에서는 같은 파일의 `buildProgram` 을 부른다. 지금 작업 트리의 `vrc` 를 빌드해 도구 폴더에 넣고 `vrc build` 를 부른다. 판정 도구는 다른 방법으로 프로그램을 만들지 않는다 |
 | `node judge/sample/measure.ts` | 200,000줄 프로그램에서 한 줄을 고치고 연결할 때까지의 시간을 잰다. 다른 작업이 함께 돌면 길어진다 |
+| `node chain/release.ts --dry-run` | 지금 커밋의 릴리스를 `build/release/` 에 만들고 올리지는 않는다. 옵션 없이 돌리면 릴리스 `r<번호>` 로 올리고 `main` 을 옮긴다. 내용과 순서는 `chain/README.md` 의 "릴리스" 에 있다 |
 | `node chain/origins.ts --check` | 가져온 파일의 표 (`ORIGINS.md`) 를 첫 커밋과 비교하고, 패치가 바꾼 공식 파일마다 이유가 있는지 본다 |
 | `node pins/apple.ts` | Apple 의 clang, 링커, SDK 의 사본을 만들고 모든 파일을 확인한다 |
 | `node pins/ios.ts` | iOS 와 iOS 시뮬레이터의 SDK 를 같은 방법으로. iOS 용으로 빌드할 때와 판정 항목 `units`, `ios` 에 필요하다 |

@@ -53,7 +53,22 @@ build/toolchain/bin/vrc run --manifest judge/sample/hello/vrc.json
 
 A program is described by a `vrc.json` with its crates, the frameworks and C files that it links, and its lowest macOS version. `judge/sample/hello/vrc.json` is the smallest one, and `probes/mac/vrc.json` is an app with a window, Metal and sound. `vrc/README.md` explains the commands and options, and `vrc/PROVE.md` the proofs.
 
-To use the compiler from another project, pin a commit of this repository there, build the toolchain once, and call its `vrc` with the manifest of your program. Nothing here has to know about your project.
+To use the compiler from another project, pin a release there and call its `vrc` with the manifest of your program. Nothing here has to know about your project.
+
+## Install a release
+
+A release `r<number>` has the toolchain ready to use: the compiler, `vrc`, the official formatter, the standard library with its sources and, if the release has them, its proofs. You need Xcode with the pinned version of clang, and Node.js 24 or later.
+
+```sh
+gh release download r1 --repo VegaLabsHQ/rattle-mac --pattern 'compiler-*.tar.xz'
+shasum -a 256 compiler-*.tar.xz      # has to be the hash in the notes of the release
+tar -xf compiler-*.tar.xz
+cd compiler-*/
+node pins/apple.ts                   # copies clang, the linker and the SDK out of your Xcode
+shasum -a 256 manifest.json | cut -d ' ' -f 1 > installed.txt
+```
+
+The last line says that all files are there, and `vrc` refuses to work without it. `manifest.json` names every file with its SHA-256. Whenever `vrc` starts, it compares the files that it uses with that list, and the list of your copy of Apple's tools with the one that the release was made with. Before it runs one of those tools it compares them with their list too. The 40,000 files of the SDK take too long for that, so only `node pins/apple.ts` compares them. Each release has a folder of its own, so projects that pin different ones can build at the same time.
 
 ## Check a change
 

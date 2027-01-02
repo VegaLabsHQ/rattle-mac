@@ -16,6 +16,10 @@ repository. chain/fetch.ts downloads it. A release named source-* of this reposi
 of the crates in its antt/Cargo.lock, each under its own license. Its third-party notices are in rattle/NOTICE,
 antt/NOTICE.md and the files that those name.
 
+A release named r* of this repository has the compiler that is built from that source with the patches in patches/, the
+official formatter, harness, the source of the standard library and, if it says so, the proofs made from the official
+logic. They are under the licenses above. licenses/ in it has the notices of all that is linked into the compiler.
+
 The Rand project (https://github.com/rust-random/rand)
 Copyright 2018 Developers of the Rand project, under the Apache License 2.0 or the MIT license
 Part of judge/ops/rows/src/operands.rt follows a file of Rattle that is modified from it.

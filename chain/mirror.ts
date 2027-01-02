@@ -8,25 +8,19 @@ import { join } from 'node:path';
 import { type MirrorPin, type OfficialPin, readPins, type ReleaseFile, writePin } from '../pins/pins.ts';
 import { bareGit, BUNDLE_BRANCH, fetchCommit, fetchOfficial, initBare, officialFolder, requirePinned } from './fetch.ts';
 import { vendorCrates } from './lib/crates.ts';
-import { describeFile, downloadRelease } from './lib/release.ts';
-import { run, runText } from './lib/run.ts';
+import { assetsOf, describeAsset, describeFile, downloadRelease, releaseTags } from './lib/release.ts';
+import { run } from './lib/run.ts';
 
-/** The files that the release has on GitHub: a line with the name, the size and the hash of each. */
+/** The files that the release has on GitHub, or none if it isn't there. */
 function uploadedFiles(mirror: MirrorPin): string[] {
-  const releases = runText('gh', ['release', 'list', '--repo', mirror.repository, '--limit', '1000', '--json', 'tagName', '--jq', '.[].tagName']);
-  if (!releases.split('\n').includes(mirror.release)) return [];
-  const query = '.assets[] | "\\(.name) \\(.size) \\(.digest)"';
-  return runText('gh', ['release', 'view', mirror.release, '--repo', mirror.repository, '--json', 'assets', '--jq', query])
-    .split('\n')
-    .filter((line) => line !== '')
-    .toSorted();
+  return releaseTags(mirror.repository).includes(mirror.release) ? assetsOf(mirror) : [];
 }
 
 /** The same lines for the files of pins.json. */
 function pinnedFiles(mirror: MirrorPin): string[] {
   return [mirror.bundle, mirror.crates]
     .filter((file) => file !== null)
-    .map((file) => `${file.name} ${file.size} sha256:${file.sha256}`)
+    .map(describeAsset)
     .toSorted();
 }
 

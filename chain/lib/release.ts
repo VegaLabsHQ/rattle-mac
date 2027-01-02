@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import type { ReleaseFile, ReleasePin } from '../../pins/pins.ts';
-import { run } from './run.ts';
+import { run, runText } from './run.ts';
 import { sha256 } from './sha256.ts';
 
 /** Puts one file of a release into a folder. */
@@ -12,6 +12,27 @@ export type Download = (release: ReleasePin, name: string, folder: string) => vo
 export const downloadRelease: Download = (release, name, folder) => {
   run('gh', ['release', 'download', release.release, '--repo', release.repository, '--pattern', name, '--dir', folder]);
 };
+
+/** The tags of the releases of a repository that everyone sees, or those of its drafts. An upload that was ended leaves a draft. */
+export function releaseTags(repository: string, kind: 'published' | 'draft' = 'published'): string[] {
+  const query = `.[] | select(.isDraft == ${kind === 'draft'}) | .tagName`;
+  return linesOf(runText('gh', ['release', 'list', '--repo', repository, '--limit', '1000', '--json', 'tagName,isDraft', '--jq', query]));
+}
+
+/** The files that a release has on GitHub: a line for each, as `describeAsset` writes it. */
+export function assetsOf({ repository, release }: ReleasePin): string[] {
+  const query = '.assets[] | "\\(.name) \\(.size) \\(.digest)"';
+  return linesOf(runText('gh', ['release', 'view', release, '--repo', repository, '--json', 'assets', '--jq', query])).toSorted();
+}
+
+/** A file in a line, as GitHub says what it has. */
+export function describeAsset({ name, size, sha256: hash }: ReleaseFile): string {
+  return `${name} ${size} sha256:${hash}`;
+}
+
+function linesOf(text: string): string[] {
+  return text.split('\n').filter((line) => line !== '');
+}
 
 /** The name, the size and the hash of a file. */
 export function describeFile(path: string): ReleaseFile {
