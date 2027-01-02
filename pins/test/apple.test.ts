@@ -1,6 +1,6 @@
 /* Tests of the copy of Apple's tools: a build with the real copy, and what is refused, with small fake tools. */
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { after, test } from 'node:test';
@@ -128,6 +128,16 @@ test('a copy is made once and then only checked', () => {
   }
   const second = ensureApple(request('once', { pin: first.pin, findSource: noSource }));
   assert.deepEqual(second, { pin: first.pin, isNew: false });
+});
+
+test('a copy that somebody else has made meanwhile is used', () => {
+  const findSource = (): AppleSource => {
+    ensureApple(request('both'));
+    return fakeSource('both/other');
+  };
+  const { pin } = ensureApple(request('both', { findSource }));
+  assert.deepEqual(readdirSync(join(work, 'both')).filter((name) => name.startsWith('copy')), ['copy']);
+  assert.deepEqual(ensureApple(request('both', { pin, findSource: noSource })), { pin, isNew: false });
 });
 
 test('a copy with one changed byte is refused by the name of the file', () => {

@@ -175,7 +175,12 @@ export function ensureCopy({ folder, pin, make }: CopyRequest): { readonly pin: 
       make(partial);
       writeFileSync(join(partial, LIST), listText(describeCopy(partial)), { mode: 0o444 });
       checkCopy(partial, pin);
-      renameSync(partial, folder);
+      try {
+        renameSync(partial, folder);
+      } catch (error) {
+        // Somebody else may have put theirs there meanwhile. That one is checked below, like any that was there before.
+        if (!existsSync(folder)) throw error;
+      }
     } finally {
       rmSync(partial, { recursive: true, force: true });
     }
