@@ -8,8 +8,8 @@
 use crate::prove::inputs::Inputs;
 use crate::prove::official::{LOGIC, LogicLibrary, Official, PROGRAM_LOGIC, Setting, root_of};
 use crate::prove::steps::{
-    Cost, Made, Runner, Step, THEOREM, Word, copy_tree, files_in, option, proof_files, read_record,
-    remove, set_modes, texts,
+    Cost, Made, Runner, Step, THEOREM, TOOK, Word, copy_tree, files_in, option, proof_files,
+    read_record, remove, set_modes, texts,
 };
 use std::fs::{self, File, FileTimes, Permissions};
 use std::io;
@@ -27,8 +27,8 @@ use vrc::schedule::map;
 use vrc::store::Run;
 use vrc::toolchain::Toolchain;
 
-/// The version of the format of `library.json`, and of how the library is proved.
-const FORMAT: f64 = 1.0;
+/// The version of the format of `library.json` and of what is beside it, and of how the library is proved.
+const FORMAT: f64 = 2.0;
 
 /// The file that says what a folder of proofs has. It is written last.
 const ABOUT: &str = "library.json";
@@ -67,7 +67,7 @@ pub struct Library {
     logic: Logic,
     /// The options for the verdict of a program
     program_logic: Logic,
-    /// What each step took when it ran
+    /// What each step took when it ran, as far as that is known
     costs: Vec<(String, Cost)>,
 }
 
@@ -233,7 +233,7 @@ impl Library {
         let (mut crates, mut costs) = (Vec::new(), Vec::new());
         for name in [LOGIC, PROGRAM_LOGIC] {
             let (_, made) = read_record(&folder.join(name))?.ok_or_else(wrong)?;
-            costs.push((name.to_string(), made.cost));
+            costs.extend(made.cost.map(|cost| (name.to_string(), cost)));
         }
         for name in STANDARD_LIBRARY {
             let own = about
@@ -245,7 +245,8 @@ impl Library {
                 return Err(wrong());
             };
             for step in ["contracts", THEOREM, "typing"] {
-                costs.push((format!("{name} {step}"), made(name, step)?.cost));
+                let cost = made(name, step)?.cost;
+                costs.extend(cost.map(|cost| (format!("{name} {step}"), cost)));
             }
             crates.push(Proved {
                 name,
@@ -603,10 +604,10 @@ fn library_line(library: &LogicLibrary) -> io::Result<String> {
     Ok(format!("{} {hash} {}\n", library.name, files.join(" ")))
 }
 
-/// The hash of each file in a folder of proofs, but for the one that has these hashes.
+/// The hash of each file in a folder of proofs, but for the one that has these hashes and those that only say what a step took.
 fn hashes_in(folder: &Path, jobs: NonZeroUsize) -> io::Result<Vec<(String, String)>> {
     let mut files = files_in(folder)?;
-    files.retain(|file| file != ABOUT);
+    files.retain(|file| file != ABOUT && Path::new(file).extension().is_none_or(|it| it != TOOK));
     let hashed = map(&files, jobs, |file| {
         Ok((file.clone(), hash(&folder.join(file))?))
     });

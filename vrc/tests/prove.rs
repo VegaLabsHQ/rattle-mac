@@ -544,6 +544,18 @@ fn prove_makes_the_library_once_and_keeps_it_read_only() {
         again.contains("the standard library was already there, and took "),
         "{again}"
     );
+    assert!(again.contains("core theorem: "), "{again}");
+    // What a step took is another time whenever it runs. So no file that has to be the same then has it.
+    let took = fs::read_to_string(stored.join("core.theorem.took")).unwrap();
+    assert!(
+        took.starts_with("{\"seconds\":") && took.contains("\"bytes\":"),
+        "{took}"
+    );
+    for file in ["core.theorem.made", "library.json"] {
+        let text = fs::read_to_string(stored.join(file)).unwrap();
+        assert!(!text.contains("seconds"), "{text}");
+        assert!(!text.contains(".took"), "{text}");
+    }
     home.succeed(&["--library", "--again"]);
     assert_eq!(home.steps().len(), 23);
     // Until there are new ones, the old proofs stay.
@@ -1573,7 +1585,7 @@ fn prove_does_not_keep_what_was_made_while_something_changed() {
         home.fake.before("app", "theorem", &hook);
         let said = home.refused(1, &["app"]);
         assert!(said.contains(reason), "{said}");
-        for end in ["theorem", "theorem.made", "theorem.cache"] {
+        for end in ["theorem", "theorem.made", "theorem.took", "theorem.cache"] {
             assert!(
                 !home.proofs().join(format!("app.crate.{end}")).exists(),
                 "{end}"

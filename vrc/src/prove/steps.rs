@@ -52,8 +52,8 @@ pub struct Made {
     pub path: PathBuf,
     /// The hash of all of them
     pub hash: String,
-    /// What it took when it was made
-    pub cost: Cost,
+    /// What it took when it was made, if that is known. A release doesn't say it
+    pub cost: Option<Cost>,
     /// What the compiler said about it, such as the limits that a verdict is for
     notes: String,
 }
@@ -199,7 +199,6 @@ impl Runner<'_> {
     pub fn run(&self, step: &Step) -> Result<Made, Failure> {
         let failed = |error| cannot("use", &step.output, error);
         let key = step.key(&self.toolchain.compiler.hash);
-        let record = beside(&step.output, "made");
         if let Some((_, made)) = read_record(&step.output)?.filter(|(own, _)| *own == key)
             && if_there(step.output_hash())
                 .map_err(failed)?
@@ -210,10 +209,10 @@ impl Runner<'_> {
             return Ok(made);
         }
 
-        let cache = beside(&step.output, "cache");
+        let [record, took, cache] = ["made", TOOK, "cache"].map(|end| beside(&step.output, end));
         let outputs = step.outputs();
         let clear = || {
-            let mut all = outputs.iter().chain([&record, &cache]);
+            let mut all = outputs.iter().chain([&record, &took, &cache]);
             all.try_for_each(|path| remove(path)).map_err(failed)
         };
         clear()?;
@@ -233,10 +232,10 @@ impl Runner<'_> {
         let made = Made {
             path: step.output.clone(),
             hash: step.output_hash().map_err(failed)?,
-            cost,
+            cost: Some(cost),
             notes,
         };
-        write_record(&record, &key, &made).map_err(failed)?;
+        write_record(&step.output, &key, &made).map_err(failed)?;
         eprint!("{}", made.notes);
         eprintln!("vrc: {} of `{}`: {cost}", step.name, step.crate_name);
         Ok(made)
@@ -397,50 +396,65 @@ fn tree_hash(path: &Path) -> io::Result<String> {
     Ok(sha256::hex(lines.as_bytes()))
 }
 
+/// The end of the name of the file beside an output that says what it took to make it. That is another time and another amount of
+/// memory whenever it is made, so nothing that has to be the same then may have it: no record, no list of files and no release.
+pub const TOOK: &str = "took";
+
 /// Reads what is known of the output of a step: the key of its inputs, and what it is.
 pub fn read_record(output: &Path) -> Result<Option<(String, Made)>, String> {
-    let path = beside(output, "made");
-    let text = if_there(fs::read_to_string(&path)).map_err(|error| cannot("read", &path, error))?;
-    let Some(text) = text else {
-        return Ok(None);
-    };
-    // One that a crash has cut off is as good as none.
-    let Ok(record) = parse(&text) else {
+    let Some(record) = read_object(&beside(output, "made"))? else {
         return Ok(None);
     };
     let text = |name: &str| match record.get(name) {
         Some(Value::Text(text)) => Some(text.clone()),
         _ => None,
     };
-    let number = |name: &str| match record.get(name) {
+    let (Some(key), Some(hash), Some(notes)) = (text("key"), text("hash"), text("notes")) else {
+        return Ok(None);
+    };
+    let number = |value: &Value, name: &str| match value.get(name) {
         Some(Value::Number(number)) => Some(*number),
         _ => None,
     };
-    let read = || {
-        let cost = Cost {
-            seconds: number("seconds")?,
-            bytes: number("bytes")? as u64,
-        };
-        let made = Made {
-            path: output.to_path_buf(),
-            hash: text("hash")?,
-            cost,
-            notes: text("notes")?,
-        };
-        Some((text("key")?, made))
+    let cost = read_object(&beside(output, TOOK))?.and_then(|took| {
+        Some(Cost {
+            seconds: number(&took, "seconds")?,
+            bytes: number(&took, "bytes")? as u64,
+        })
+    });
+    let made = Made {
+        path: output.to_path_buf(),
+        hash,
+        cost,
+        notes,
     };
-    Ok(read())
+    Ok(Some((key, made)))
 }
 
-fn write_record(path: &Path, key: &str, made: &Made) -> io::Result<()> {
+/// Reads a file that `write_object` has written. One that a crash has cut off is as good as none.
+fn read_object(path: &Path) -> Result<Option<Value>, String> {
+    let text = if_there(fs::read_to_string(path)).map_err(|error| cannot("read", path, error))?;
+    Ok(text.and_then(|text| parse(&text).ok()))
+}
+
+fn write_record(output: &Path, key: &str, made: &Made) -> io::Result<()> {
+    if let Some(cost) = made.cost {
+        let fields = [
+            ("seconds", Value::Number(cost.seconds)),
+            ("bytes", Value::Number(cost.bytes as f64)),
+        ];
+        write_object(&beside(output, TOOK), fields)?;
+    }
     let text = |text: &str| Value::Text(text.to_string());
     let fields = [
         ("key", text(key)),
         ("hash", text(&made.hash)),
-        ("seconds", Value::Number(made.cost.seconds)),
-        ("bytes", Value::Number(made.cost.bytes as f64)),
         ("notes", text(&made.notes)),
     ];
+    write_object(&beside(output, "made"), fields)
+}
+
+fn write_object<const N: usize>(path: &Path, fields: [(&str, Value); N]) -> io::Result<()> {
     let fields = fields.map(|(name, value)| (name.to_string(), value));
     fs::write(path, format!("{}\n", Value::Object(fields.into())))
 }
