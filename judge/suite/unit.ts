@@ -208,6 +208,10 @@ const REPORTED: Readonly<Record<string, string>> = { stack: 'stack/src/lib.rt', 
 /** A crate in which items that only tests have change others, which is refused. */
 const CHANGED = 'captures';
 
+/** What `vrc` says first if the toolchain that it is in is no release, such as the one that is tested here. The official runner knows
+ * nothing of that. */
+const DEVELOPMENT = 'vrc: this toolchain is in development, and is no release\n';
+
 /** Tests one of the crates of the official runner's own tests, where a test may take two seconds. */
 function testOfRunner(name: string, path: string): Ended {
   const crate = { name, root: join(OFFICIAL, RUNNER, path), dependencies: ['core', 'std'], edition: 2024, features: [], env: {}, debugAssertions: true, library: true };
@@ -228,7 +232,7 @@ export function checkReports(): Counts {
     lines += expected.length;
   }
   const { status, errors } = testOfRunner(CHANGED, `${CHANGED}.rt`);
-  assert.equal(errors.replaceAll(`${OFFICIAL}/${RUNNER}/`, '').trimEnd(), read(`${CHANGED}.stderr`).trimEnd());
+  assert.equal(errors.replaceAll(`${OFFICIAL}/${RUNNER}/`, '').trimEnd(), `${DEVELOPMENT}${read(`${CHANGED}.stderr`).trimEnd()}`);
   assert.equal(status, 1);
   return { lines };
 }
