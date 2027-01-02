@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { after, test } from 'node:test';
 import { sha256 } from '../../chain/lib/sha256.ts';
 import { hashInputs } from '../lib/items.ts';
-import { isBuiltFrom, isTelling, type Judged, resultText } from '../lib/toolchain.ts';
+import { isBuiltFrom, isTelling, type Judged, prepareToolchain, resultText, sourcesNow } from '../lib/toolchain.ts';
 import { fakeRepository, PASS } from './lib/fakes.ts';
 
 const work = mkdtempSync(join(tmpdir(), 'vega-judge-toolchain-'));
@@ -16,6 +16,23 @@ test('a toolchain is known by the sources that it was built from, and one withou
   assert.equal(isBuiltFrom(work, 'a hash'), false);
   writeFileSync(join(work, 'built-from.txt'), 'a hash');
   assert.deepEqual([isBuiltFrom(work, 'a hash'), isBuiltFrom(work, 'another')], [true, false]);
+});
+
+test('an item that may use the compiler finds the one of the sources that are there now', async () => {
+  const folder = mkdtempSync(join(work, 'toolchain-'));
+  let builds = 0;
+  const prepare = (...inputs: string[]): Promise<void> => prepareToolchain({ inputs }, folder, async () => void (builds += 1));
+  const note = (hash: string): void => writeFileSync(join(folder, 'built-from.txt'), hash);
+  await prepare('runtime/', 'chain/');
+  assert.equal(builds, 1, 'nothing says what it was built from');
+  note('of other sources');
+  await prepare('chain/');
+  assert.equal(builds, 2, 'it was built from others');
+  await prepare('judge/english/');
+  assert.equal(builds, 2, 'the item reads no compiler');
+  note(sourcesNow());
+  await prepare('chain/');
+  assert.equal(builds, 2, 'it was built from these');
 });
 
 test('the hash of inputs changes with them alone, and each has to be there', () => {

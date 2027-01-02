@@ -4,7 +4,7 @@ import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256 } from '../../chain/lib/sha256.ts';
 import { DEVELOPMENT_TOOLCHAIN, developmentVrc, toolchainIn } from '../../chain/toolchain.ts';
-import { hashInputs, type Tier } from './items.ts';
+import { hashInputs, type Item, type Tier } from './items.ts';
 import type { Outcome } from './result.ts';
 import { REPOSITORY, runStep } from './steps.ts';
 
@@ -43,17 +43,35 @@ export function isBuiltFrom(folder: string, hash: string): boolean {
 
 /** Builds the compiler, and notes what from. The options are those of `chain/patched.ts`. Gives what that wrote. */
 export async function buildToolchain(options: readonly string[] = []): Promise<string> {
-  const hash = hashInputs(REPOSITORY, INPUTS);
+  const hash = sourcesNow();
   const output = await runStep(process.execPath, ['chain/patched.ts', ...options]);
-  if (hashInputs(REPOSITORY, INPUTS) !== hash) throw new Error('the sources of the compiler changed while it was built. Run this again');
+  if (sourcesNow() !== hash) throw new Error('the sources of the compiler changed while it was built. Run this again');
   writeFileSync(join(DEVELOPMENT_TOOLCHAIN, BUILT_FROM), hash);
   return output;
 }
 
+/** The hash of what a compiler of this worktree is built from now. */
+export function sourcesNow(): string {
+  return hashInputs(REPOSITORY, INPUTS);
+}
+
+/** Whether the compiler in a folder was built from the sources that are there now. */
+function isCurrent(folder: string = DEVELOPMENT_TOOLCHAIN): boolean {
+  return isBuiltFrom(folder, sourcesNow());
+}
+
 /** Gives the path of this worktree's `vrc`, in a toolchain whose compiler is built from the sources that are there now. */
 export async function currentVrc(): Promise<string> {
-  if (!isBuiltFrom(DEVELOPMENT_TOOLCHAIN, hashInputs(REPOSITORY, INPUTS))) await buildToolchain();
+  if (!isCurrent()) await buildToolchain();
   return developmentVrc();
+}
+
+/** Builds the toolchain before an item runs that may use it, unless it is from the sources that are there now. A pass is stored for those,
+ * so it must not come from a compiler of others. An item that reads nothing of `chain/` has no use for a compiler. */
+export async function prepareToolchain({ inputs }: Pick<Item, 'inputs'>, folder: string = DEVELOPMENT_TOOLCHAIN, build: () => Promise<unknown> = buildToolchain): Promise<void> {
+  if (!inputs.includes('chain/') || isCurrent(folder)) return;
+  console.log(`the compiler in ${folder} is from other sources than these, so it is built first`);
+  await build();
 }
 
 /** What `vrc prove` reads: the commit whose items have passed, and which programs that says something of. */
@@ -65,7 +83,7 @@ export function resultText({ rattle, vrc }: { readonly rattle: string; readonly 
 /** Writes into the toolchain of this worktree that all items of a tier have passed for a commit. Does nothing if the compiler there was built
  * from other sources, as it may be when all passes were stored ones. */
 export function noteResult(commit: string, tier: Tier): void {
-  if (!isBuiltFrom(DEVELOPMENT_TOOLCHAIN, hashInputs(REPOSITORY, INPUTS))) return;
+  if (!isCurrent()) return;
   const { rattle } = toolchainIn(DEVELOPMENT_TOOLCHAIN);
   writeFileSync(join(DEVELOPMENT_TOOLCHAIN, RESULT), resultText({ rattle, vrc: developmentVrc() }, commit, tier));
 }

@@ -13,7 +13,7 @@ import { checkUsage, type Ended, runProcess } from './lib/process.ts';
 import { describeBudget, describeRow, type Row } from './lib/report.ts';
 import { checkOutcome, lastLines, readOutcome } from './lib/result.ts';
 import { REPOSITORY } from './lib/steps.ts';
-import { isTelling, noteResult } from './lib/toolchain.ts';
+import { isTelling, noteResult, prepareToolchain } from './lib/toolchain.ts';
 
 /** What the command line asks for. */
 interface Request {
@@ -97,6 +97,7 @@ async function judge(item: Item, tools: string): Promise<Row> {
     const reason = 'it measures time. A person starts it when nothing else runs: node judge/run.ts adoption --part quiet';
     return { id, outcome: { result: 'not-run', reason, counts: {} }, isStored: false, seconds: 0, usage: null };
   }
+  if (repository === REPOSITORY) await prepareToolchain(item);
   const ended = await runItem(item);
   const row = { id, outcome: readOutcome(ended, outputsOf(item).output, outputsOf(item).errors).outcome, isStored: false, seconds: ended.seconds, usage: ended.usage };
   writeWhole(lastTimeFile(item), String(ended.seconds));
