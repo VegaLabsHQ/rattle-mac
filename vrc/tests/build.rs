@@ -4,6 +4,7 @@
 mod support;
 
 use std::fs;
+use std::io::{BufRead, BufReader, Read};
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
@@ -14,9 +15,11 @@ use support::bodies::Crate;
 use support::build::Builder;
 use support::encode::{Code, WRAPPING, binary, constant, function, id, rvalue, ty};
 use support::{
-    Borrower, Fake, crate_value, errors_of, folder, json_of, manifest, paths_in, until, write,
+    Borrower, Fake, Unsealed, crate_value, errors_of, folder, json_of, manifest, paths_in, succeed,
+    until, write,
 };
 use vrc::json::{Value, parse};
+use vrc::lock::OutputLock;
 use vrc::manifest::Target;
 use vrc::pins::{apple_tools, tools_for};
 
@@ -556,6 +559,31 @@ fn the_oldest_system_is_that_of_the_manifest_also_if_it_changes_while_a_build_wa
 }
 
 #[test]
+fn a_build_that_has_waited_uses_the_toolchain_that_is_there_then() {
+    let fake = program("build-toolchain");
+    built(&fake, &["build"]);
+    fake.forget();
+    let lock = OutputLock::take(&usual(&fake), |owner| panic!("{owner} has the lock")).unwrap();
+    let mut waiting = fake.start(&["build"]);
+    let (mut said, mut errors) = (
+        String::new(),
+        BufReader::new(waiting.stderr.take().unwrap()),
+    );
+    while !said.contains("vrc: waiting for another build of ") {
+        assert!(errors.read_line(&mut said).unwrap() > 0, "{said}");
+    }
+    // Somebody builds another compiler meanwhile.
+    let compiler = fake.folder.join("toolchain/bin/rattle");
+    let script = fs::read_to_string(&compiler).unwrap();
+    write(&compiler, script + "# another\n");
+    drop(lock);
+    errors.read_to_string(&mut said).unwrap();
+    assert!(waiting.wait().unwrap().success(), "{said}");
+    // The store has nothing of that one, so it has to run.
+    assert!(!fake.started().is_empty(), "{said}");
+}
+
+#[test]
 fn builds_that_are_killed_harm_no_later_one() {
     const KILLED: u8 = 20;
     let fake = program("build-killed");
@@ -686,6 +714,46 @@ fn an_output_that_is_a_folder_stays() {
         errors_of(&output)
     );
     assert!(usual(&fake).join("deep").exists());
+}
+
+#[test]
+fn a_program_of_the_tools_with_another_byte_is_refused() {
+    let own = apple_tools(&home()).unwrap();
+    let tools = own.clang.ancestors().nth(4).unwrap();
+    let home = folder("pins-home-changed");
+    let _unsealed = Unsealed(&home);
+    let copy = home
+        .join(".vega/toolchains")
+        .join(tools.file_name().unwrap());
+    fs::create_dir_all(&copy).unwrap();
+    // On APFS this takes no space. Nobody compares the files of the SDK, so there is none.
+    succeed(
+        Command::new("/bin/cp")
+            .arg("-cR")
+            .args([tools.join("files.txt"), tools.join("tc")])
+            .arg(&copy),
+    );
+    let found = || apple_tools(home.to_str().unwrap());
+    assert_eq!(found().unwrap().hash, own.hash);
+    for path in [
+        "tc/usr/bin/ld",
+        "tc/usr/lib/libtapi.dylib",
+        "tc/usr/lib/clang/21/include/stddef.h",
+    ] {
+        let path = copy.join(path);
+        let right = fs::read(&path).unwrap();
+        let mut wrong = right.clone();
+        *wrong.last_mut().unwrap() ^= 1;
+        fs::write(&path, &wrong).unwrap();
+        let said = found().err().unwrap();
+        let hashes = [&wrong, &right].map(|bytes| translate::sha256::hex(bytes));
+        let expected = format!("{} has SHA-256 {}, and ", path.display(), hashes[0]);
+        assert!(said.starts_with(&expected), "{said}");
+        assert!(said.contains(&format!(" says {}. ", hashes[1])), "{said}");
+        assert!(said.ends_with("run: node pins/apple.ts"), "{said}");
+        fs::write(&path, &right).unwrap();
+    }
+    found().unwrap();
 }
 
 #[test]

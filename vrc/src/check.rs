@@ -35,8 +35,8 @@ pub fn run(arguments: &[String]) -> ExitCode {
 }
 
 fn check(common: &Common) -> Result<Compiled, Failure> {
+    let toolchain = crate::toolchain(common)?;
     let manifest = Manifest::read(&common.manifest).map_err(|error| error.to_string())?;
-    let toolchain = Toolchain::own(common.jobs)?;
     let run = start(&common.store)?;
     let Manifest { target, crates, .. } = &manifest;
     compile(common, *target, crates, &toolchain, &run, &[])

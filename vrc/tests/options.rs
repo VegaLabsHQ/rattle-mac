@@ -54,7 +54,7 @@ fn the_objects_of_the_runtime_are_in_the_order_of_their_names() {
         );
     }
     write(&toolchain.join("runtime/runtime.h"), "no object");
-    let own = Toolchain::read(&toolchain, NonZeroUsize::MIN).unwrap();
+    let own = Toolchain::read(&toolchain, &common(&[]).home, NonZeroUsize::MIN).unwrap();
     let mut sorted = names.map(|name| toolchain.join("runtime").join(name).with_extension("o"));
     sorted.sort();
     assert_eq!(own.runtime, sorted);

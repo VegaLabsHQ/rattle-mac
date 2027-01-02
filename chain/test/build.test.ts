@@ -247,4 +247,5 @@ test('a toolchain takes the place of the old one only when all of it is there', 
   for (const [path, text] of [...library.map((it) => [it, it]), ['bin/rattle', 'compiler'], ['bin/vrc', 'builder'], ['runtime/start.o', 'object']]) assert.equal(readFileSync(join(folder, path ?? ''), 'utf8'), text);
   for (const path of ['plain.rt', 'protocol.rt', 'with_io.rt', 'proofs/Lib.antt']) assert.ok(existsSync(join(folder, 'harness', path)), path);
   assert.ok(!existsSync(join(folder, 'harness/BUILD.bazel')));
+  assert.deepEqual(JSON.parse(readFileSync(join(folder, 'manifest.json'), 'utf8')), { format: 1, development: true });
 });

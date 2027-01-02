@@ -8,10 +8,13 @@ mod run;
 mod test;
 
 use std::ffi::OsString;
+use std::path::Path;
 use std::process::ExitCode;
 use vrc::compile::Failure;
+use vrc::lock::OutputLock;
 use vrc::options::Common;
 use vrc::report::Report;
+use vrc::toolchain::Toolchain;
 
 /// What each command says about itself and its options. A command changes only its own.
 const USAGES: [&str; 7] = [
@@ -58,6 +61,36 @@ fn main() -> ExitCode {
             usage()
         )),
     }
+}
+
+/// Reads the toolchain that this program is in, which every command does first that uses one. If somebody works on that one,
+/// the first line says so, since what goes wrong may then be the fault of an edit.
+fn toolchain(common: &Common) -> Result<Toolchain, String> {
+    let toolchain = Toolchain::own(&common.home, common.jobs)?;
+    if toolchain.is_development {
+        eprintln!("vrc: this toolchain is in development, and is no release");
+    }
+    Ok(toolchain)
+}
+
+/// Waits until nobody else writes an output, and lets nobody do so as long as the lock is there. Somebody may have built another
+/// toolchain while this has waited, so then that is read.
+fn take_lock(
+    common: &Common,
+    toolchain: &mut Toolchain,
+    output: &Path,
+    what: &str,
+) -> Result<OutputLock, String> {
+    let mut has_waited = false;
+    let lock = OutputLock::take(output, |owner| {
+        has_waited = true;
+        let output = output.display();
+        eprintln!("vrc: waiting for another {what} {output}: {owner}");
+    })?;
+    if has_waited {
+        *toolchain = Toolchain::own(&common.home, common.jobs)?;
+    }
+    Ok(lock)
 }
 
 fn usage() -> String {

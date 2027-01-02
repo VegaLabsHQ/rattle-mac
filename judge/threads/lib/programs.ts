@@ -1,11 +1,11 @@
 /* Builds the programs of this folder: with our compiler, with one that takes the order from all atomic operations, and with rustc. */
-import { execFile } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFile, spawnSync } from 'node:child_process';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { join, relative } from 'node:path';
 import { promisify } from 'node:util';
 import { buildRust } from '../../../chain/lib/cargo.ts';
 import { runText } from '../../../chain/lib/run.ts';
-import { DEVELOPMENT_TOOLCHAIN, developmentVrc } from '../../../chain/toolchain.ts';
+import { DEVELOPMENT_TOOLCHAIN, developmentVrc, MANIFEST, MANIFEST_FORMAT, toolchainIn } from '../../../chain/toolchain.ts';
 import { readPins } from '../../../pins/pins.ts';
 import { buildProgram, type LEVELS } from '../../lib/build.ts';
 import { REPOSITORY } from '../../lib/steps.ts';
@@ -37,7 +37,7 @@ export function weakVrc(): string {
   developmentVrc();
   const built = buildRust({ file: 'vrc', options: ['--package', 'vrc', '--features', 'weak-atomics'], target: join(REPOSITORY, 'target/weak-atomics') });
   mkdirSync(join(WEAK, 'bin'), { recursive: true });
-  for (const part of ['runtime', 'library', 'harness', 'bin/rattle']) if (!existsSync(join(WEAK, part))) symlinkSync(join(DEVELOPMENT_TOOLCHAIN, part), join(WEAK, part));
+  for (const part of ['runtime', 'library', 'harness', 'bin/rattle', MANIFEST]) if (!existsSync(join(WEAK, part))) symlinkSync(join(DEVELOPMENT_TOOLCHAIN, part), join(WEAK, part));
   const vrc = join(WEAK, 'bin/vrc');
   if (!existsSync(vrc) || !readFileSync(vrc).equals(readFileSync(built))) {
     const partial = `${vrc}.partial-${process.pid}`;
@@ -46,6 +46,20 @@ export function weakVrc(): string {
   }
   if (!runText(vrc, ['--version']).includes('weak-atomics')) throw new Error(`${vrc} orders atomic operations`);
   return vrc;
+}
+
+/** Throws unless this `vrc` refuses to work in a release, whose programs would have no order then. */
+export function checkWeakIsRefused(vrc: string): void {
+  const folder = join(WORK, 'weak-release');
+  rmSync(folder, { recursive: true, force: true });
+  mkdirSync(join(folder, 'bin'), { recursive: true });
+  // It finds its toolchain by where it is, so this is no link.
+  copyFileSync(vrc, join(folder, 'bin/vrc'));
+  symlinkSync(toolchainIn(DEVELOPMENT_TOOLCHAIN).rattle, join(folder, 'bin/rattle'));
+  // It refuses before it reads anything else of a release.
+  writeFileSync(join(folder, MANIFEST), JSON.stringify({ format: MANIFEST_FORMAT }));
+  const { status, stderr } = spawnSync(join(folder, 'bin/vrc'), ['check', '--manifest', join(folder, 'vrc.json')], { encoding: 'utf8' });
+  if (status !== 1 || !stderr.includes('built with weak-atomics, which only tests may use, and this is a release')) throw new Error(`a vrc without order works in a release: status ${status}, ${stderr}`);
 }
 
 /** Runs a program while others run too, and gives its standard output. Throws if it fails. */

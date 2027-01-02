@@ -31,7 +31,6 @@ use vrc::options::{Common, Words};
 use vrc::pins::apple_tools;
 use vrc::profile::Level;
 use vrc::report::Report;
-use vrc::toolchain::Toolchain;
 
 const LIBRARY: &str = "--library";
 const AGAIN: &str = "--again";
@@ -150,7 +149,7 @@ fn read(arguments: &[String]) -> Result<(Goal, Common), String> {
 
 fn prove_library(common: &Common, again: bool) -> Result<(), Failure> {
     let start = Instant::now();
-    let toolchain = Toolchain::own(common.jobs)?;
+    let toolchain = crate::toolchain(common)?;
     let runner = Runner {
         toolchain: &toolchain,
         machine: Machine::of(&common.home),
@@ -188,14 +187,12 @@ fn prove_library(common: &Common, again: bool) -> Result<(), Failure> {
 /// Proves a crate or the program of a manifest.
 fn prove(common: &Common, wanted: &Wanted) -> Result<(), Failure> {
     let start = Instant::now();
+    let mut toolchain = crate::toolchain(common)?;
     let Wanted { name, verdict } = wanted;
     let sources = crate::check::folder_of(&common.manifest);
     let copy = place(&sources.join("build/proofs/library"))?;
     let folder = copy.parent().expect("it is in a folder");
-    let _lock = OutputLock::take(folder, |owner| {
-        let folder = folder.display();
-        eprintln!("vrc: waiting for another proof in {folder}: {owner}");
-    })?;
+    let _lock = crate::take_lock(common, &mut toolchain, folder, "proof in")?;
     let programs = place(&sources.join("build/proved"))?;
     // These are among the sources of a crate if its root module is beside the manifest.
     let mut outputs = vec![
@@ -216,7 +213,6 @@ fn prove(common: &Common, wanted: &Wanted) -> Result<(), Failure> {
         }
         None => programs,
     };
-    let toolchain = Toolchain::own(common.jobs)?;
     // `vrc` may be another one when this ends.
     let statement = judged::statement(&toolchain);
     let run = crate::check::start(&common.store)?;

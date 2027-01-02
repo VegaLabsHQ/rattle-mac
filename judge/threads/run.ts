@@ -24,7 +24,7 @@ import { checkOperations, checkUpdates, disassemble } from './atomics.ts';
 import { problemsOf, programNames, runControls, runReal, sumUp, tableOf, writeCounts } from './lib/litmus.ts';
 import { readAllowed, writeAllowed } from './lib/model.ts';
 import { REORDERED } from './lib/outcomes.ts';
-import { build, capture, FOLDER, WORK } from './lib/programs.ts';
+import { build, capture, checkWeakIsRefused, FOLDER, weakVrc, WORK } from './lib/programs.ts';
 import { medianRatios, readTimes, sameBits } from './lib/split.ts';
 import { describeChange, readUsage, steadyProblem } from './lib/usage.ts';
 
@@ -83,8 +83,10 @@ async function checkPipe(): Promise<Counts> {
   return { slots, 'stale in the control': seen };
 }
 
-/** Looks at the operations one by one, and at every update of the other programs. The same has to find the program without order. */
+/** Looks at the operations one by one, and at every update of the other programs. The same has to find the program without order, and no
+ * release may have the `vrc` that makes such programs. */
 async function checkAtomics(): Promise<Counts> {
+  checkWeakIsRefused(weakVrc());
   const counts = { operations: 0, updates: 0, 'found in the control': 0 };
   const soak = { name: 'soak', parts: ['usage.c'] };
   for (const level of ['O1', 'O3'] as const) {

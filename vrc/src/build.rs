@@ -18,7 +18,9 @@ use vrc::pins::{AppleTools, tools_for};
 use vrc::profile::{Level, Profile};
 use vrc::program::Maker;
 use vrc::sanitize;
-use vrc::toolchain::Toolchain;
+
+/// What another command does that a build has to wait for.
+pub(crate) const BUILD_OF: &str = "build of";
 
 pub(crate) const RELEASE: &str = "--release";
 const DSYM: &str = "--dsym";
@@ -103,8 +105,9 @@ impl Request {
     pub(crate) fn build(&self) -> Result<PathBuf, Failure> {
         let start = Instant::now();
         let common = &self.common;
+        let mut toolchain = crate::toolchain(common)?;
         let output = self.output(&self.manifest()?)?;
-        let _lock = take_lock(&output)?;
+        let _lock = crate::take_lock(common, &mut toolchain, &output, BUILD_OF)?;
         // Someone may have changed it while this has waited.
         let manifest = self.manifest()?;
         let name = &manifest.program;
@@ -117,7 +120,6 @@ impl Request {
         let app = bundle.map(|bundle| App::new(bundle, name, manifest.minimum_system));
         let app = app.transpose()?;
         let crates = manifest.needed_crates();
-        let toolchain = Toolchain::own(common.jobs)?;
         let tools = tools_for(manifest.target, &common.home)?;
         let run = crate::check::start(&common.store)?;
         let debug_info = debug_info_for(&output);
@@ -251,14 +253,6 @@ pub(crate) fn place(output: &Path) -> Result<PathBuf, String> {
     Ok(made
         .map_err(|error| cannot("make", folder, error))?
         .join(file))
-}
-
-/// Waits until no other build writes this output, and lets none do so as long as the lock is there.
-pub(crate) fn take_lock(output: &Path) -> Result<OutputLock, String> {
-    OutputLock::take(output, |owner| {
-        let output = output.display();
-        eprintln!("vrc: waiting for another build of {output}: {owner}");
-    })
 }
 
 /// All that a build writes for one output.

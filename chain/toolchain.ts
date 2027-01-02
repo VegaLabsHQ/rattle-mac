@@ -1,7 +1,7 @@
 /* The folder that has all that programs are built with: `bin/rattle` and `bin/vrc`, the objects of the runtime, the compiled
  * standard library and the official harness of tests. Work on the compiler uses `build/toolchain/`, and a release has a folder of
- * its own. */
-import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+ * its own, which `release.ts` makes. `manifest.json` in it says which of the two it is. */
+import { copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { readPins } from '../pins/pins.ts';
@@ -44,6 +44,15 @@ export interface ToolchainParts {
 /** Where the toolchain is that this worktree has built last. */
 export const DEVELOPMENT_TOOLCHAIN: string = join(import.meta.dirname, '../build/toolchain');
 
+/** The file that says what a toolchain is. Without it `vrc` refuses to work. */
+export const MANIFEST = 'manifest.json';
+
+/** The version of its format, which `vrc/src/pins.rs` reads. */
+export const MANIFEST_FORMAT = 1;
+
+/** What it says of a toolchain that somebody works on. Its files change all the time, so it lists none of them. */
+const DEVELOPMENT = `${JSON.stringify({ format: MANIFEST_FORMAT, development: true })}\n`;
+
 /** The paths in the toolchain of a folder. */
 export function toolchainIn(folder: string): Toolchain {
   return { rattle: join(folder, 'bin/rattle'), vrc: join(folder, 'bin/vrc'), runtime: join(folder, 'runtime'), library: join(folder, 'library'), harness: join(folder, 'harness') };
@@ -65,8 +74,18 @@ export function developmentToolchain(folder: string = DEVELOPMENT_TOOLCHAIN): To
 export function developmentVrc(): string {
   const { vrc } = developmentToolchain();
   developmentRuntime();
+  noteDevelopment();
   replaceIfOther(ensureProgram('vrc'), vrc);
   return vrc;
+}
+
+/** Gives a toolchain its manifest that was built before there were any. A `vrc` may read it at any moment. */
+function noteDevelopment(): void {
+  const manifest = join(DEVELOPMENT_TOOLCHAIN, MANIFEST);
+  if (existsSync(manifest)) return;
+  const partial = `${manifest}.partial-${process.pid}`;
+  writeFileSync(partial, DEVELOPMENT);
+  renameSync(partial, manifest);
 }
 
 let hasOwnRuntime = false;
@@ -103,7 +122,7 @@ export function runtimeObjects({ runtime }: Toolchain): string[] {
   return readdirSync(runtime).filter((file) => file.endsWith('.o')).toSorted().map((file) => join(runtime, file));
 }
 
-/** Makes the toolchain of a folder, in place of the one that was there. */
+/** Makes the toolchain of a folder for somebody who works on the compiler, in place of the one that was there. */
 export function writeToolchain(folder: string, parts: ToolchainParts): Toolchain {
   const partial = `${folder}.partial-${process.pid}`;
   const { rattle, vrc, runtime, library, harness } = toolchainIn(partial);
@@ -115,6 +134,7 @@ export function writeToolchain(folder: string, parts: ToolchainParts): Toolchain
     for (const crate of LIBRARY_CRATES) for (const kind of LIBRARY_KINDS) copyFileSync(join(parts.library, `${crate}.${kind}`), join(library, `${crate}.${kind}`));
     const official = join(officialFolder(), 'rattle/bazel/harness');
     for (const entry of readdirSync(official).filter((name) => name !== 'BUILD.bazel')) cpSync(join(official, entry), join(harness, entry), { recursive: true });
+    writeFileSync(join(partial, MANIFEST), DEVELOPMENT);
     run('chmod', ['-R', 'u+w', partial]);
     rmSync(folder, { recursive: true, force: true });
     renameSync(partial, folder);

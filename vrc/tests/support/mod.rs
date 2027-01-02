@@ -165,6 +165,10 @@ impl Fake {
         for own in ["runtime", "harness"] {
             fs::create_dir(toolchain.join(own)).unwrap();
         }
+        write(
+            &toolchain.join("manifest.json"),
+            r#"{"format":1,"development":true}"#,
+        );
         let compiler = toolchain.join("bin/rattle");
         write(&compiler, include_str!("rattle.sh"));
         fs::set_permissions(&compiler, fs::Permissions::from_mode(0o755)).unwrap();
@@ -365,9 +369,13 @@ pub fn paths_in(folder: &Path) -> Vec<PathBuf> {
     paths
 }
 
-/// What a program wrote to its standard error.
+/// The first line of each `vrc` in a toolchain that somebody works on.
+pub const DEVELOPMENT: &str = "vrc: this toolchain is in development, and is no release\n";
+
+/// What a program wrote to its standard error, without the line that every `vrc` starts with here.
 pub fn errors_of(output: &Output) -> String {
-    String::from_utf8(output.stderr.clone()).unwrap()
+    let said = String::from_utf8(output.stderr.clone()).unwrap();
+    said.strip_prefix(DEVELOPMENT).unwrap_or(&said).to_string()
 }
 
 /// The lines of JSON that a program wrote.

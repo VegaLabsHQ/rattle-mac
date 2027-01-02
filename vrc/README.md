@@ -26,6 +26,7 @@ vrc prove <crate>                      # 증명을 MIR 까지 확인한다 (PROV
 - 종료 코드: 0 은 성공, 1 은 프로그램이 틀렸거나 할 수 없었던 일, 2 는 잘못된 명령줄이다. `vrc run` 은 빌드가 끝나면 그 프로그램으로 바뀌므로 (`exec`) 프로그램의 종료 코드와 시그널이 그대로 나온다.
 - `vrc` 는 자기 실행 파일이 있는 폴더의 부모를 도구 폴더로 본다. 개발 중에는 `build/toolchain/bin/vrc` 를 쓴다. `translate/` 나 `vrc/` 를 고친 뒤에는 `node judge/lib/build.ts` 가 새 `vrc` 를 빌드해 넣는다.
 - `vrc.json` 의 `target` 은 `aarch64-macos`, `aarch64-ios`, `aarch64-ios-simulator` 가운데 하나다. iOS 용으로는 `main` 이 없는 라이브러리만 빌드할 수 있고 `minimumSystem` 은 17.4 이상이다. 런타임도 그때 iOS SDK 로 함께 컴파일한다. SDK 의 사본은 `node pins/ios.ts` 가 만든다 (`platform/README.md`).
+- 도구 폴더의 `manifest.json` 이 릴리스인지 개발 중인지를 정한다. 개발 중이면 `vrc` 가 표준 오류의 첫 줄에 그 사실을 적는다. 릴리스면 시작할 때 쓰는 파일과 Apple 도구의 사본을 `manifest.json` 과 비교하고, 다르면 두 해시와 할 일을 적고 끝난다 (`chain/README.md` 의 "릴리스").
 - 공식 컴파일러에는 `--cfg-target aarch64-macos` 를 넘긴다. 그래서 `.rs` 파일의 `cfg(target_os = "macos")` 가 참이고, iOS 용으로 빌드할 때도 그렇다. 이 옵션은 우리 패치 (`patches/0001-target-cfg.patch`) 가 더한 것이므로 도구 폴더는 `node chain/patched.ts` 로 만든다.
 - clang 의 플래그는 `config/profile.json` 하나에 있고 이유가 함께 적혀 있다. `config/variadic.json` 은 macOS SDK 가 선언한 가변 인자 함수의 목록이고, `node judge/csig/variadic.ts` 가 만든다 (`translate/README.md` 의 "C 호출"). 둘 다 실행 파일 안에 넣어 두므로 고치면 `vrc` 를 다시 빌드한다.
 - `axioms`, `sliced`, `unproved` 는 증명에만 쓰는 값이라 `vrc prove` 만 본다. `axioms` 는 계약을 증명 없이 믿을 C 함수의 목록이다 (PROVE.md 의 "C 함수를 부르는 프로그램").

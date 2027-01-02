@@ -95,9 +95,10 @@ impl Request {
     fn test(&self) -> Result<Counts, Failure> {
         let start = Instant::now();
         let common = &self.common;
+        let mut toolchain = crate::toolchain(common)?;
         let (output, with_io) = (self.output("tests")?, self.output("io-tests")?);
         // Nobody else may write the programs until the last test has ended.
-        let _lock = crate::build::take_lock(&output)?;
+        let _lock = crate::take_lock(common, &mut toolchain, &output, crate::build::BUILD_OF)?;
         let manifest = Manifest::read(&common.manifest).map_err(|error| error.to_string())?;
         manifest.check_runs_here()?;
         let crates = manifest.crates_for(&self.tested);
@@ -107,7 +108,6 @@ impl Request {
                 "the manifest has no crate `{name}`"
             )));
         }
-        let toolchain = Toolchain::own(common.jobs)?;
         let tools = apple_tools(&common.home)?;
         let run = crate::check::start(&common.store)?;
         let folder = crate::check::folder_of(&common.manifest);
