@@ -173,7 +173,8 @@ export async function linkProgram({ name, inputs, level, out, jobs, limits }: Li
   try {
     const flags = readFlags()[level].link;
     const threads = jobs !== undefined && flags.includes('-flto=thin') ? [`-flto-jobs=${jobs}`] : [];
-    const cost = await runMeasured(clang, [...commonArguments(), ...flags, ...threads, `--ld-path=${ld}`, ...inputs, '-o', name], { cwd: work, ...(limits && { limits }) });
+    // Without `-S` a program names every object that has debug information, by its whole path on the computer that linked it.
+    const cost = await runMeasured(clang, [...commonArguments(), ...flags, ...threads, '-Wl,-S', `--ld-path=${ld}`, ...inputs, '-o', name], { cwd: work, ...(limits && { limits }) });
     renameSync(join(work, name), out);
     return cost;
   } finally {

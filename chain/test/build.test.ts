@@ -11,7 +11,7 @@ import { readPins } from '../../pins/pins.ts';
 import { anttInputs, anttKey, type AnttSources } from '../antt.ts';
 import { crateSources, officialCrates } from '../crates.ts';
 import { officialFolder } from '../fetch.ts';
-import { compileModules, inBatches, linkProgram } from '../lib/clang.ts';
+import { compileC, compileModules, inBatches, linkProgram } from '../lib/clang.ts';
 import { availableBytes, readWrapper, runHeavy, takeLock, withHeavyLock } from '../lib/heavy.ts';
 import { inParallel, measureTogether, runMeasured, splitReport } from '../lib/measure.ts';
 import { runText } from '../lib/run.ts';
@@ -136,6 +136,17 @@ test('heavy work is started with the wrapper of the computer, once there is memo
   const text = ['Mach Virtual Memory Statistics: (page size of 16384 bytes)', ...counts].join('\n');
   assert.equal(availableBytes(text), 503_201 * 16384);
   assert.throws(() => availableBytes(text.replace('Pages inactive', 'Pages resting')), /gave no counts/);
+});
+
+test('a program does not say where its objects were when it was linked', async () => {
+  const folder = join(work, 'with debug information');
+  writeAll(folder, { 'main.c': 'int main(void) { return 0; }\n' });
+  const { objects } = await compileC([join(folder, 'main.c')], ['-g'], join(folder, 'objects'));
+  const out = join(folder, 'program');
+  await linkProgram({ name: 'program', inputs: objects, level: 'O2', out });
+  // `strings` doesn't look at the part of a program where the linker writes this.
+  assert.ok(!readFileSync(out).includes(folder));
+  assert.ok(readFileSync(objects[0] ?? '').includes(folder), 'the object has the folder');
 });
 
 test('modules are batched in their order, up to a size', () => {
